@@ -1,0 +1,10 @@
+/.venv/
+**/__pycache__/
+*.py[cod]
+/.env
+
+# Local datasets, model weights, and training outputs
+/data/VN2V-Weather/
+/data/MIO-TCD/
+/runs/
+*.pt
