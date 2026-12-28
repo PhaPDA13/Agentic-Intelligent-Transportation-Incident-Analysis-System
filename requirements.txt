@@ -1,0 +1,14 @@
+# CV Engine dependencies (Phase 1)
+ultralytics>=8.3.0
+lap>=0.5.12
+supervision>=0.25.0
+opencv-python>=4.10.0
+numpy>=1.26.0
+PyYAML>=6.0.0
+pillow>=10.0.0
+
+# Dataset preparation script (data/prepare_vn2v_sample.py)
+huggingface_hub>=0.25.0
+
+# Testing
+pytest>=8.0.0
