@@ -9,6 +9,8 @@ from .incidents import (
     IncidentRecordOut,
     IncidentStatsOut,
     LegalReferenceOut,
+    TrafficStatusIn,
+    TrafficStatusListOut,
 )
 
 __all__ = [
@@ -20,4 +22,6 @@ __all__ = [
     "IncidentRecordOut",
     "IncidentStatsOut",
     "LegalReferenceOut",
+    "TrafficStatusIn",
+    "TrafficStatusListOut",
 ]

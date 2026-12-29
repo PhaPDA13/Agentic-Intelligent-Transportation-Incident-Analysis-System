@@ -246,5 +246,59 @@ def test_fastapi_endpoints_and_websocket() -> None:
     assert copilot.json()["matched_count"] == 1
 
     with client.websocket_connect("/ws/alerts") as ws:
+        status_resp = client.post(
+            "/api/v1/traffic/status",
+            json={
+                "camera_id": "cam_api",
+                "frame_index": 24,
+                "total_frames": 100,
+                "timestamp_s": 2.0,
+                "vehicle_count": 6,
+                "avg_speed": 11.5,
+                "speed_unit": "km/h",
+                "status": "moderate",
+                "status_label": "Đông chậm",
+                "fps": 12.5,
+                "calibrated": True,
+            },
+        )
+        assert status_resp.status_code == 200
+        pushed = json.loads(ws.receive_text())
+        assert pushed["type"] == "traffic_status"
+        assert pushed["data"]["status_label"] == "Đông chậm"
+
         ws.send_text("ping")
         assert ws.receive_text() == "pong"
+
+    latest_status = client.get("/api/v1/traffic/status")
+    assert latest_status.status_code == 200
+    assert latest_status.json()["items"][0]["camera_id"] == "cam_api"
+
+    # Multi-camera frame upload, snapshot, listing, and MJPEG generator
+    from app.api.routes import mjpeg_frame_generator
+
+    assert client.get("/api/v1/cameras/cam_missing/snapshot").status_code == 404
+    assert client.post("/api/v1/cameras/cam_api/frame", content=b"", headers={"Content-Type": "image/jpeg"}).status_code == 400
+    fake_jpeg = b"\xff\xd8\xff\xe0test\xff\xd9"
+    up = client.post("/api/v1/cameras/cam_api/frame", content=fake_jpeg, headers={"Content-Type": "image/jpeg"})
+    assert up.status_code == 200
+    assert up.json()["seq"] == 1
+
+    cams = client.get("/api/v1/cameras")
+    assert cams.status_code == 200
+    cam_item = next(c for c in cams.json()["items"] if c["camera_id"] == "cam_api")
+    assert cam_item["has_video"] is True
+    assert cam_item["is_live"] is True
+    assert cam_item["stream_url"] == "/api/v1/cameras/cam_api/stream"
+
+    snap = client.get("/api/v1/cameras/cam_api/snapshot")
+    assert snap.status_code == 200
+    assert snap.content == fake_jpeg
+
+    async def _read_one_chunk() -> bytes:
+        gen = mjpeg_frame_generator(service, "cam_api", poll_interval_s=0.01, max_chunks=1)
+        return await gen.__anext__()
+
+    chunk = asyncio.run(_read_one_chunk())
+    assert chunk.startswith(b"--frame\r\n")
+    assert fake_jpeg in chunk

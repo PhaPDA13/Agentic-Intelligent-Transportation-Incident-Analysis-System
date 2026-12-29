@@ -20,6 +20,7 @@ from app.cv_engine import (
     TrackedSnapshot,
     TriggerConfig,
 )
+from app.cv_engine.pipeline import classify_traffic_status
 
 
 def _dummy_frame(color: tuple[int, int, int] = (40, 40, 40)) -> np.ndarray:
@@ -242,3 +243,39 @@ def test_pipeline_detect_only_skips_tracker_and_triggers(tmp_path: Path) -> None
     assert summary["unique_track_ids"] is None
     assert summary["events_triggered"] == 0
     assert (out_dir / "annotated" / "frame_000.jpg").exists()
+
+
+def test_classify_traffic_status_and_video_callbacks(tmp_path: Path) -> None:
+    cfg = TriggerConfig(congestion_min_vehicles=8, congestion_max_avg_speed_kmh=12.0, stopped_seconds=2.0, stopped_speed_px_s=5.0)
+    assert classify_traffic_status(1, 30.0, True, cfg) == ("clear", "Thông thoáng")
+    assert classify_traffic_status(5, 22.0, True, cfg) == ("moderate", "Đông chậm")
+    assert classify_traffic_status(9, 8.0, True, cfg) == ("congested", "Ùn tắc")
+
+    vid_path = tmp_path / "mini.mp4"
+    writer = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*"mp4v"), 1.0, (320, 180))
+    for i in range(4):
+        writer.write(_dummy_frame((30 + i * 5, 40, 50)))
+    writer.release()
+
+    obj = TrackedObject(track_id=1, class_id=1, class_name="car", confidence=0.9, bbox_xyxy=(40, 40, 120, 100))
+    pipeline = CVPipeline(
+        PipelineConfig(output_dir=tmp_path / "out_vid", save_annotated=False, trigger=cfg),
+        detector=_MockDetector([[obj] for _ in range(4)]),
+    )
+    events_seen = []
+    statuses_seen = []
+    frames_seen = []
+    pipeline.process_video(
+        vid_path,
+        on_event=events_seen.append,
+        on_status=statuses_seen.append,
+        on_frame=lambda img, idx, ts: frames_seen.append((img.shape, idx)),
+        status_interval_s=1.0,
+    )
+
+    assert len(events_seen) == 1
+    assert events_seen[0].anomaly_type == "stopped_vehicle"
+    assert len(statuses_seen) >= 3
+    assert statuses_seen[0]["status"] == "clear"
+    assert statuses_seen[0]["total_frames"] == 4
+    assert len(frames_seen) == 4

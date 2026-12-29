@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 import cv2
 import numpy as np
@@ -97,6 +98,26 @@ def draw_annotations(
         cv2.putText(canvas, banner, (18, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
 
     return canvas
+
+
+def classify_traffic_status(
+    vehicle_count: int,
+    avg_speed: float,
+    calibrated: bool,
+    trigger_cfg: TriggerConfig,
+) -> tuple[str, str]:
+    """Classify current frame flow into clear / moderate / congested."""
+    max_speed = (
+        trigger_cfg.congestion_max_avg_speed_kmh
+        if calibrated
+        else trigger_cfg.congestion_max_avg_speed_px_s
+    )
+    min_cong = max(1, trigger_cfg.congestion_min_vehicles)
+    if vehicle_count >= min_cong and avg_speed <= max_speed:
+        return "congested", "Ùn tắc"
+    if vehicle_count >= max(3, min_cong // 2) or (vehicle_count >= 2 and avg_speed <= max_speed * 1.5):
+        return "moderate", "Đông chậm"
+    return "clear", "Thông thoáng"
 
 
 class CVPipeline:
@@ -200,7 +221,16 @@ class CVPipeline:
         summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return summary
 
-    def process_video(self, video_path: str | Path, fps_override: float | None = None) -> dict[str, Any]:
+    def process_video(
+        self,
+        video_path: str | Path,
+        fps_override: float | None = None,
+        on_event: Callable[[AnomalyEvent], None] | None = None,
+        on_status: Callable[[dict[str, Any]], None] | None = None,
+        on_frame: Callable[[np.ndarray, int, float], None] | None = None,
+        status_interval_s: float = 1.0,
+        realtime: bool = False,
+    ) -> dict[str, Any]:
         source = Path(video_path)
         if not source.exists():
             raise FileNotFoundError(f"Video not found: {source}")
@@ -211,6 +241,9 @@ class CVPipeline:
 
         self.reset()
         fps = fps_override or float(cap.get(cv2.CAP_PROP_FPS)) or 25.0
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if self.config.max_frames is not None and (total_frames == 0 or self.config.max_frames < total_frames):
+            total_frames = self.config.max_frames
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
@@ -226,10 +259,12 @@ class CVPipeline:
         unique_ids: set[int] = set()
         total_detections = 0
         frame_idx = 0
+        last_status_ts = -1e9
         try:
             while True:
                 if self.config.max_frames is not None and frame_idx >= self.config.max_frames:
                     break
+                frame_start = time.monotonic()
                 ok, frame = cap.read()
                 if not ok:
                     break
@@ -239,19 +274,54 @@ class CVPipeline:
                 if not self.config.detect_only:
                     unique_ids.update(obj.track_id for obj in tracks if obj.track_id >= 0)
                 events.extend(frame_events)
-                if writer is not None:
-                    writer.write(
-                        draw_annotations(
-                            frame,
-                            tracks,
-                            kinematics,
-                            frame_events,
-                            density_info,
-                            speed_unit=self.speed_estimator.speed_unit,
-                            detect_only=self.config.detect_only,
-                        )
+                if on_event is not None:
+                    for ev in frame_events:
+                        on_event(ev)
+                if on_status is not None and (timestamp_s - last_status_ts) >= max(0.2, status_interval_s):
+                    last_status_ts = timestamp_s
+                    count = int(density_info["count"]) if "count" in density_info else len(tracks)
+                    avg_speed = (sum(s.speed for s in kinematics.values()) / len(kinematics)) if kinematics else 0.0
+                    status_code, status_label = classify_traffic_status(
+                        vehicle_count=count,
+                        avg_speed=avg_speed,
+                        calibrated=self.homography is not None,
+                        trigger_cfg=self.config.trigger,
                     )
+                    on_status(
+                        {
+                            "camera_id": self.config.camera_id,
+                            "frame_index": frame_idx,
+                            "total_frames": total_frames,
+                            "timestamp_s": round(timestamp_s, 2),
+                            "vehicle_count": count,
+                            "avg_speed": round(avg_speed, 2),
+                            "speed_unit": self.speed_estimator.speed_unit,
+                            "status": status_code,
+                            "status_label": status_label,
+                            "fps": round(fps, 2),
+                            "calibrated": self.homography is not None,
+                        }
+                    )
+                annotated: np.ndarray | None = None
+                if writer is not None or on_frame is not None:
+                    annotated = draw_annotations(
+                        frame,
+                        tracks,
+                        kinematics,
+                        frame_events,
+                        density_info,
+                        speed_unit=self.speed_estimator.speed_unit,
+                        detect_only=self.config.detect_only,
+                    )
+                if on_frame is not None and annotated is not None:
+                    on_frame(annotated, frame_idx, timestamp_s)
+                if writer is not None and annotated is not None:
+                    writer.write(annotated)
                 frame_idx += 1
+                if realtime and fps > 0:
+                    remaining = (1.0 / fps) - (time.monotonic() - frame_start)
+                    if remaining > 0:
+                        time.sleep(remaining)
         finally:
             cap.release()
             if writer is not None:

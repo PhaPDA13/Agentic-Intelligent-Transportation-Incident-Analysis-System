@@ -361,6 +361,179 @@
     .badge.info { background: var(--accent-soft); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
     .badge.purple { background: var(--purple-soft); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.35); }
 
+    /* Live traffic status bar */
+    .live-bar {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .live-bar.clear { border-color: rgba(34, 197, 94, 0.45); }
+    .live-bar.moderate { border-color: rgba(245, 158, 11, 0.5); }
+    .live-bar.congested { border-color: rgba(239, 68, 68, 0.6); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.25); }
+    .live-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #1d273b;
+      color: var(--muted);
+    }
+    .live-badge.clear { background: var(--low-soft); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.4); }
+    .live-badge.moderate { background: var(--med-soft); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.45); }
+    .live-badge.congested { background: var(--high-soft); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.5); }
+    .live-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12.5px;
+      color: #d6e2f5;
+      font-variant-numeric: tabular-nums;
+    }
+    .live-metrics span b { color: var(--muted); font-weight: 500; margin-right: 4px; }
+    .live-progress {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 210px;
+      font-size: 11.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .live-progress-track {
+      flex: 1;
+      height: 8px;
+      border-radius: 999px;
+      background: #1d273b;
+      overflow: hidden;
+    }
+    .live-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      transition: width 0.25s ease;
+    }
+
+    /* Multi-camera live video wall */
+    .cam-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 12px;
+    }
+    .cam-tile {
+      background: #0c1220;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .cam-tile.congested { border-color: rgba(239, 68, 68, 0.65); }
+    .cam-tile.moderate { border-color: rgba(245, 158, 11, 0.55); }
+    .cam-tile.clear { border-color: rgba(34, 197, 94, 0.45); }
+    .cam-stage {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: #060911;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+    }
+    .cam-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      cursor: zoom-in;
+    }
+    .cam-placeholder {
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+      padding: 16px;
+    }
+    .cam-overlay-top {
+      position: absolute;
+      inset: 8px 8px auto 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .cam-id-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(11, 16, 27, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f1f5f9;
+    }
+    .live-dot-red {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ef4444;
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+      animation: pulse-red 1.4s infinite;
+    }
+    .live-dot-red.off { background: #64748b; box-shadow: none; animation: none; }
+    @keyframes pulse-red {
+      0% { opacity: 1; }
+      50% { opacity: 0.35; }
+      100% { opacity: 1; }
+    }
+    .cam-footer {
+      padding: 9px 11px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      border-top: 1px solid var(--border);
+      background: var(--bg-card);
+      font-variant-numeric: tabular-nums;
+    }
+    .cam-footer-metrics { display: flex; flex-wrap: wrap; gap: 10px; }
+    .cam-footer-metrics b { color: var(--muted); font-weight: 500; margin-right: 3px; }
+    .cam-empty {
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.55;
+      background: rgba(13, 20, 36, 0.55);
+    }
+    .cam-empty code {
+      background: #0d1424;
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #bae6fd;
+      font-size: 11.5px;
+    }
+
     .ic-type { font-weight: 700; font-size: 13px; }
     .ic-summary {
       font-size: 12.2px;
@@ -702,6 +875,35 @@
       </div>
     </section>
 
+    <!-- Live Traffic Status Bar -->
+    <section class="live-bar" id="liveBar">
+      <div class="live-left">
+        <span class="live-badge" id="liveStatusBadge">Chưa có luồng video</span>
+        <div class="live-metrics">
+          <span><b>Camera</b><span id="liveCamera">—</span></span>
+          <span><b>Số xe</b><span id="liveCount">0</span></span>
+          <span><b>Tốc độ TB</b><span id="liveSpeed">0.0 px/s</span></span>
+          <span><b>Mốc video</b><span id="liveTime">0.0s</span></span>
+        </div>
+      </div>
+      <div class="live-progress">
+        <div class="live-progress-track"><div class="live-progress-fill" id="liveProgressFill"></div></div>
+        <span id="liveFrameText">0 / 0 frame</span>
+      </div>
+    </section>
+
+    <!-- Multi-Camera Live Video Wall -->
+    <section class="panel">
+      <div class="panel-title">
+        <span>Lưới Camera Giám sát Trực tiếp (Multi-Camera MJPEG)</span>
+        <span class="meta" id="camWallMeta">0 camera đang phát</span>
+      </div>
+      <div id="cameraWall" class="cam-empty">
+        Chưa có luồng video nào đang phát. Mở thêm 1 (hoặc nhiều) terminal với <code>--camera-id cam_01</code>, <code>cam_02</code>...:<br>
+        <code>.\.venv\Scripts\python.exe scripts/run_full_pipeline.py --source "data/videos/demo.mp4" --camera-id "cam_01" --api-url "http://127.0.0.1:8000" --realtime --loop --no-save-video</code>
+      </div>
+    </section>
+
     <!-- Charts Row -->
     <section class="charts-grid">
       <div class="panel">
@@ -730,8 +932,11 @@
           <span>Danh sách sự cố</span>
           <span class="meta" id="listCount">0 mục</span>
         </div>
-        <div class="filters">
-          <input id="filterSearch" type="search" placeholder="Tìm event_id, mô tả, camera...">
+        <div class="filters" style="grid-template-columns: 1.2fr 0.9fr 0.9fr 0.9fr">
+          <input id="filterSearch" type="search" placeholder="Tìm event_id, mô tả...">
+          <select id="filterCamera">
+            <option value="">Tất cả camera</option>
+          </select>
           <select id="filterSeverity">
             <option value="">Tất cả mức độ</option>
             <option value="3">Cấp 3 — Nghiêm trọng</option>
@@ -836,6 +1041,7 @@
     const state = {
       incidents: [],
       stats: { total: 0, by_severity: {}, by_type: {}, by_camera: {} },
+      cameras: {},
       selectedEventId: null,
       ws: null,
       wsTimer: null,
@@ -895,6 +1101,34 @@
       return resp.json();
     }
 
+    function renderTrafficStatus(s) {
+      if (!s) return;
+      const bar = document.getElementById("liveBar");
+      const badge = document.getElementById("liveStatusBadge");
+      const cls = ["clear", "moderate", "congested"].includes(s.status) ? s.status : "";
+      bar.className = `live-bar ${cls}`;
+      badge.className = `live-badge ${cls}`;
+      badge.textContent = s.status_label || (cls === "congested" ? "Ùn tắc" : cls === "moderate" ? "Đông chậm" : "Thông thoáng");
+      document.getElementById("liveCamera").textContent = s.camera_id || "—";
+      document.getElementById("liveCount").textContent = s.vehicle_count ?? 0;
+      document.getElementById("liveSpeed").textContent = `${Number(s.avg_speed || 0).toFixed(1)} ${s.speed_unit || "px/s"}`;
+      document.getElementById("liveTime").textContent = `${Number(s.timestamp_s || 0).toFixed(1)}s`;
+      const cur = Number(s.frame_index || 0) + 1;
+      const tot = Number(s.total_frames || 0);
+      const pct = tot > 0 ? Math.min(100, (cur / tot) * 100) : 0;
+      document.getElementById("liveProgressFill").style.width = `${pct.toFixed(1)}%`;
+      document.getElementById("liveFrameText").textContent = tot > 0 ? `${cur} / ${tot} frame` : `frame ${cur}`;
+    }
+
+    async function loadTrafficStatus() {
+      try {
+        const res = await fetchJson("/api/v1/traffic/status");
+        if (res.items && res.items.length) {
+          renderTrafficStatus(res.items[res.items.length - 1]);
+        }
+      } catch {}
+    }
+
     async function loadHealth() {
       try {
         const h = await fetchJson("/health");
@@ -906,9 +1140,11 @@
 
     async function refreshAll() {
       try {
+        const cam = document.getElementById("filterCamera").value;
         const sev = document.getElementById("filterSeverity").value;
         const type = document.getElementById("filterType").value;
         const params = new URLSearchParams({ limit: "100" });
+        if (cam) params.set("camera_id", cam);
         if (sev) params.set("severity_level", sev);
         if (type) params.set("anomaly_type", type);
 
@@ -918,6 +1154,7 @@
         ]);
         state.stats = stats;
         state.incidents = listed.items || [];
+        syncCameraFilterOptions();
         renderStats();
         renderList();
         if (state.selectedEventId) {
@@ -927,6 +1164,100 @@
       } catch (err) {
         showToast("Lỗi tải dữ liệu", err.message, "high");
       }
+    }
+
+    function syncCameraFilterOptions() {
+      const sel = document.getElementById("filterCamera");
+      const current = sel.value;
+      const ids = Array.from(new Set([
+        ...Object.keys(state.cameras || {}),
+        ...Object.keys(state.stats.by_camera || {}),
+      ])).sort();
+      const existing = Array.from(sel.options).slice(1).map(o => o.value);
+      if (ids.join("|") === existing.join("|")) return;
+      sel.innerHTML = `<option value="">Tất cả camera</option>` + ids.map(id => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("");
+      if (ids.includes(current)) sel.value = current;
+    }
+
+    function upsertCameraTile(cam) {
+      const wall = document.getElementById("cameraWall");
+      if (wall.classList.contains("cam-empty")) {
+        wall.className = "cam-grid";
+        wall.innerHTML = "";
+      }
+      const domId = `cam-tile-${cam.camera_id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      let tile = document.getElementById(domId);
+      const cls = ["clear", "moderate", "congested"].includes(cam.status) ? cam.status : "";
+      const badgeCls = cls === "congested" ? "high" : cls === "moderate" ? "medium" : cls === "clear" ? "low" : "info";
+      if (!tile) {
+        tile = document.createElement("article");
+        tile.id = domId;
+        tile.className = `cam-tile ${cls}`;
+        tile.innerHTML = `
+          <div class="cam-stage">
+            <img data-role="stream" alt="Live ${escapeHtml(cam.camera_id)}" style="display:none">
+            <div data-role="placeholder" class="cam-placeholder">Đang chờ khung hình từ <b>${escapeHtml(cam.camera_id)}</b>...</div>
+            <div class="cam-overlay-top">
+              <span class="cam-id-pill"><i data-role="livedot" class="live-dot-red off"></i>${escapeHtml(cam.camera_id)}</span>
+              <span data-role="badge" class="badge ${badgeCls}">${escapeHtml(cam.status_label || "—")}</span>
+            </div>
+          </div>
+          <div class="cam-footer">
+            <div class="cam-footer-metrics">
+              <span><b>Xe</b><span data-role="count">0</span></span>
+              <span><b>Tốc độ</b><span data-role="speed">0.0 px/s</span></span>
+              <span><b>t</b><span data-role="time">0.0s</span></span>
+            </div>
+            <button data-role="filter" style="padding:4px 9px;font-size:11px">Lọc sự cố</button>
+          </div>
+        `;
+        const img = tile.querySelector('[data-role="stream"]');
+        img.onclick = () => {
+          document.getElementById("modalImg").src = img.src;
+          document.getElementById("imgModal").classList.add("open");
+        };
+        tile.querySelector('[data-role="filter"]').onclick = () => {
+          const sel = document.getElementById("filterCamera");
+          syncCameraFilterOptions();
+          sel.value = cam.camera_id;
+          refreshAll();
+          document.getElementById("incidentList").scrollIntoView({ behavior: "smooth", block: "nearest" });
+        };
+        wall.appendChild(tile);
+      }
+
+      tile.className = `cam-tile ${cls}`;
+      const badge = tile.querySelector('[data-role="badge"]');
+      badge.className = `badge ${badgeCls}`;
+      badge.textContent = cam.status_label || "—";
+      tile.querySelector('[data-role="count"]').textContent = cam.vehicle_count ?? 0;
+      tile.querySelector('[data-role="speed"]').textContent = `${Number(cam.avg_speed || 0).toFixed(1)} ${cam.speed_unit || "px/s"}`;
+      tile.querySelector('[data-role="time"]').textContent = `${Number(cam.timestamp_s || 0).toFixed(1)}s`;
+      tile.querySelector('[data-role="livedot"]').classList.toggle("off", !cam.is_live);
+
+      const img = tile.querySelector('[data-role="stream"]');
+      const ph = tile.querySelector('[data-role="placeholder"]');
+      if (cam.has_video && !img.dataset.mounted) {
+        img.src = `${cam.stream_url}?t=${Date.now()}`;
+        img.dataset.mounted = "1";
+        img.style.display = "block";
+        ph.style.display = "none";
+      }
+    }
+
+    async function loadCameras() {
+      try {
+        const res = await fetchJson("/api/v1/cameras");
+        const items = res.items || [];
+        let liveCount = 0;
+        items.forEach(cam => {
+          state.cameras[cam.camera_id] = cam;
+          if (cam.is_live) liveCount += 1;
+          upsertCameraTile(cam);
+        });
+        document.getElementById("camWallMeta").textContent = `${liveCount} / ${items.length} camera đang phát`;
+        syncCameraFilterOptions();
+      } catch {}
     }
 
     function renderStats() {
@@ -1122,7 +1453,18 @@
           if (event.data === "pong") return;
           try {
             const msg = JSON.parse(event.data);
-            if (msg.type === "incident_alert" && msg.data) {
+            if (msg.type === "traffic_status" && msg.data) {
+              renderTrafficStatus(msg.data);
+              const existing = state.cameras[msg.data.camera_id] || {
+                camera_id: msg.data.camera_id,
+                has_video: false,
+                is_live: true,
+                stream_url: `/api/v1/cameras/${msg.data.camera_id}/stream`,
+              };
+              const merged = { ...existing, ...msg.data };
+              state.cameras[msg.data.camera_id] = merged;
+              upsertCameraTile(merged);
+            } else if (msg.type === "incident_alert" && msg.data) {
               const d = msg.data;
               showToast(
                 `Cảnh báo mới • ${sevLabel(d.severity_label)}`,
@@ -1280,6 +1622,7 @@
     document.getElementById("btnSimulate").onclick = simulateAlert;
     document.getElementById("btnRefresh").onclick = refreshAll;
     document.getElementById("filterSearch").oninput = renderList;
+    document.getElementById("filterCamera").onchange = refreshAll;
     document.getElementById("filterSeverity").onchange = refreshAll;
     document.getElementById("filterType").onchange = refreshAll;
     document.getElementById("imgModal").onclick = () => document.getElementById("imgModal").classList.remove("open");
@@ -1323,8 +1666,11 @@
 
     // Init
     loadHealth();
+    loadTrafficStatus();
+    loadCameras();
     refreshAll();
     connectWebSocket();
+    setInterval(loadCameras, 5000);
   </script>
 </body>
 </html>

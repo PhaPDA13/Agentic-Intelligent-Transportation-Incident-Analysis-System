@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from typing import AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from app.schemas import (
     AnomalyEventIn,
@@ -15,6 +17,8 @@ from app.schemas import (
     IncidentListOut,
     IncidentRecordOut,
     IncidentStatsOut,
+    TrafficStatusIn,
+    TrafficStatusListOut,
 )
 
 from .services import IncidentService
@@ -25,6 +29,32 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _DASHBOARD_PATH = Path(__file__).resolve().parent / "static" / "dashboard.html"
 _ALLOWED_KEYFRAME_ROOTS = (_PROJECT_ROOT / "data", _PROJECT_ROOT / "runs")
 _ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+_MAX_UPLOAD_FRAME_BYTES = 5 * 1024 * 1024
+
+
+async def mjpeg_frame_generator(
+    service: IncidentService,
+    camera_id: str,
+    poll_interval_s: float = 0.05,
+    max_chunks: int | None = None,
+) -> AsyncIterator[bytes]:
+    """Yield multipart MJPEG chunks whenever a camera frame updates."""
+    last_seq = -1
+    sent = 0
+    while max_chunks is None or sent < max_chunks:
+        seq = service.get_camera_frame_seq(camera_id)
+        frame = service.get_camera_frame(camera_id)
+        if frame is not None and seq != last_seq:
+            last_seq = seq
+            sent += 1
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n"
+                + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                + frame
+                + b"\r\n"
+            )
+        await asyncio.sleep(poll_interval_s)
 
 
 def get_service(request: Request) -> IncidentService:
@@ -44,6 +74,8 @@ def root(service: IncidentService = Depends(get_service)) -> dict:
             "analyze_batch": "/api/v1/incidents/analyze-batch",
             "incidents": "/api/v1/incidents",
             "stats": "/api/v1/incidents/stats",
+            "traffic_status": "/api/v1/traffic/status",
+            "cameras": "/api/v1/cameras",
             "keyframes": "/api/v1/keyframes",
             "copilot": "/api/v1/copilot/ask",
             "alerts_ws": "/ws/alerts",
@@ -134,6 +166,64 @@ def get_incident(
     if record is None:
         raise HTTPException(status_code=404, detail=f"Incident not found: {event_id}")
     return record
+
+
+@router.post("/api/v1/traffic/status", response_model=TrafficStatusIn, tags=["traffic"])
+async def update_traffic_status(
+    payload: TrafficStatusIn,
+    service: IncidentService = Depends(get_service),
+) -> dict:
+    return await service.publish_traffic_status(payload.model_dump())
+
+
+@router.get("/api/v1/traffic/status", response_model=TrafficStatusListOut, tags=["traffic"])
+def get_traffic_status(service: IncidentService = Depends(get_service)) -> dict:
+    return service.list_traffic_status()
+
+
+@router.get("/api/v1/cameras", tags=["cameras"])
+def list_cameras(service: IncidentService = Depends(get_service)) -> dict:
+    return service.list_cameras()
+
+
+@router.post("/api/v1/cameras/{camera_id}/frame", tags=["cameras"])
+async def upload_camera_frame(
+    camera_id: str,
+    request: Request,
+    service: IncidentService = Depends(get_service),
+) -> dict:
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty frame payload.")
+    if len(body) > _MAX_UPLOAD_FRAME_BYTES:
+        raise HTTPException(status_code=413, detail="Frame payload too large (max 5MB).")
+    service.update_camera_frame(camera_id, body)
+    return {"camera_id": camera_id, "bytes": len(body), "seq": service.get_camera_frame_seq(camera_id)}
+
+
+@router.get("/api/v1/cameras/{camera_id}/snapshot", tags=["cameras"])
+def get_camera_snapshot(
+    camera_id: str,
+    service: IncidentService = Depends(get_service),
+) -> Response:
+    frame = service.get_camera_frame(camera_id)
+    if frame is None:
+        raise HTTPException(status_code=404, detail=f"No live frame available for camera: {camera_id}")
+    return Response(content=frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/v1/cameras/{camera_id}/stream", tags=["cameras"])
+async def stream_camera_mjpeg(
+    camera_id: str,
+    service: IncidentService = Depends(get_service),
+) -> StreamingResponse:
+    if service.get_camera_frame(camera_id) is None:
+        raise HTTPException(status_code=404, detail=f"No live stream available for camera: {camera_id}")
+    return StreamingResponse(
+        mjpeg_frame_generator(service, camera_id),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/api/v1/copilot/ask", response_model=CopilotAnswerOut, tags=["copilot"])

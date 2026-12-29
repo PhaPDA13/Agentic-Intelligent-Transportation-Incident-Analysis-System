@@ -82,3 +82,23 @@ class HealthOut(BaseModel):
     database_url: str
     qdrant_location: str
     vlm_provider_mode: str
+
+
+class TrafficStatusIn(BaseModel):
+    """Live per-camera traffic snapshot streamed by CVPipeline."""
+
+    camera_id: str = Field(..., min_length=1)
+    frame_index: int = 0
+    total_frames: int = 0
+    timestamp_s: float = 0.0
+    vehicle_count: int = 0
+    avg_speed: float = 0.0
+    speed_unit: str = "px/s"
+    status: str = "clear"  # clear | moderate | congested
+    status_label: str = "Thông thoáng"
+    fps: float = 0.0
+    calibrated: bool = False
+
+
+class TrafficStatusListOut(BaseModel):
+    items: list[TrafficStatusIn]

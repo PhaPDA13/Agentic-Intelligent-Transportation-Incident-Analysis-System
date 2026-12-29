@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from app.agents.graph import build_incident_graph, event_to_initial_state
@@ -60,6 +61,10 @@ class IncidentService:
         self._law_retriever = law_retriever
         self._vlm_provider = vlm_provider
         self._compiled_graph = None
+        self.latest_traffic_status: dict[str, dict[str, Any]] = {}
+        self.latest_frames: dict[str, bytes] = {}
+        self.latest_frame_seq: dict[str, int] = {}
+        self.latest_frame_ts: dict[str, float] = {}
 
     @property
     def qdrant_location(self) -> str:
@@ -105,6 +110,55 @@ class IncidentService:
         for event in events:
             records.append(await self.analyze_event(event))
         return records
+
+    async def publish_traffic_status(self, status: dict[str, Any]) -> dict[str, Any]:
+        """Cache latest camera traffic snapshot and broadcast to WebSocket clients."""
+        camera_id = str(status.get("camera_id", "default"))
+        self.latest_traffic_status[camera_id] = status
+        await self.broadcaster.broadcast({"type": "traffic_status", "data": status})
+        return status
+
+    def update_camera_frame(self, camera_id: str, jpeg_bytes: bytes) -> None:
+        self.latest_frames[camera_id] = jpeg_bytes
+        self.latest_frame_seq[camera_id] = self.latest_frame_seq.get(camera_id, 0) + 1
+        self.latest_frame_ts[camera_id] = time.time()
+
+    def get_camera_frame(self, camera_id: str) -> bytes | None:
+        return self.latest_frames.get(camera_id)
+
+    def get_camera_frame_seq(self, camera_id: str) -> int:
+        return self.latest_frame_seq.get(camera_id, 0)
+
+    def list_cameras(self) -> dict[str, Any]:
+        camera_ids = sorted(set(self.latest_traffic_status) | set(self.latest_frames))
+        now = time.time()
+        items: list[dict[str, Any]] = []
+        for cam_id in camera_ids:
+            status = self.latest_traffic_status.get(cam_id, {})
+            frame_ts = self.latest_frame_ts.get(cam_id)
+            has_video = cam_id in self.latest_frames
+            is_live = frame_ts is not None and (now - frame_ts) < 15.0
+            items.append(
+                {
+                    "camera_id": cam_id,
+                    "has_video": has_video,
+                    "is_live": is_live,
+                    "stream_url": f"/api/v1/cameras/{cam_id}/stream",
+                    "snapshot_url": f"/api/v1/cameras/{cam_id}/snapshot",
+                    "status": status.get("status", "clear"),
+                    "status_label": status.get("status_label", "Đang kết nối" if has_video else "Chưa có dữ liệu"),
+                    "vehicle_count": status.get("vehicle_count", 0),
+                    "avg_speed": status.get("avg_speed", 0.0),
+                    "speed_unit": status.get("speed_unit", "px/s"),
+                    "timestamp_s": status.get("timestamp_s", 0.0),
+                    "frame_index": status.get("frame_index", 0),
+                    "total_frames": status.get("total_frames", 0),
+                }
+            )
+        return {"items": items}
+
+    def list_traffic_status(self) -> dict[str, Any]:
+        return {"items": list(self.latest_traffic_status.values())}
 
     def list_incidents(
         self,
