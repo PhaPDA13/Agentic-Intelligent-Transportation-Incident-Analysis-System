@@ -7,6 +7,11 @@ numpy>=1.26.0
 PyYAML>=6.0.0
 pillow>=10.0.0
 
+# Agentic Reasoning & RAG (Phase 2)
+langgraph>=0.2.0
+qdrant-client>=1.12.0
+httpx>=0.27.0
+
 # Dataset preparation script (data/prepare_vn2v_sample.py)
 huggingface_hub>=0.25.0
 
