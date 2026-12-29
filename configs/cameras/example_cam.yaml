@@ -1,0 +1,34 @@
+# TEMPLATE MẪU — Phải hiệu chỉnh lại 4 điểm cho đúng góc quay camera thực tế!
+# Chạy công cụ click chuột tự động:
+#   .\.venv\Scripts\python.exe scripts/calibrate_homography.py --source "data/videos/demo.mp4" --width-m 7.0 --length-m 20.0 --out "configs/cameras/cam_01.yaml"
+#
+# Thứ tự 4 góc trên mặt đường (cùng mặt phẳng):
+#   1. Trên - Trái (Top-Left)
+#   2. Trên - Phải (Top-Right)
+#   3. Dưới - Phải (Bottom-Right)
+#   4. Dưới - Trái (Bottom-Left)
+
+camera_id: example_cam
+width_m: 7.0
+length_m: 20.0
+
+# Tọa độ pixel (x, y) trên khung hình gốc
+src_points:
+  - [410, 320]
+  - [860, 320]
+  - [1120, 680]
+  - [180, 680]
+
+# Tọa độ mặt phẳng đường tương ứng (mét)
+dst_points:
+  - [0.0, 0.0]
+  - [7.0, 0.0]
+  - [7.0, 20.0]
+  - [0.0, 20.0]
+
+# Vùng quan tâm ROI (pixel) dùng để lọc mật độ xe / m²
+roi_polygon_px:
+  - [410, 320]
+  - [860, 320]
+  - [1120, 680]
+  - [180, 680]
