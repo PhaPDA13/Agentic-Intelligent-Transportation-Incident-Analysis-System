@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
 from app.schemas import (
     AnomalyEventIn,
@@ -18,6 +21,11 @@ from .services import IncidentService
 
 router = APIRouter()
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_DASHBOARD_PATH = Path(__file__).resolve().parent / "static" / "dashboard.html"
+_ALLOWED_KEYFRAME_ROOTS = (_PROJECT_ROOT / "data", _PROJECT_ROOT / "runs")
+_ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+
 
 def get_service(request: Request) -> IncidentService:
     return request.app.state.incident_service
@@ -28,6 +36,7 @@ def root(service: IncidentService = Depends(get_service)) -> dict:
     return {
         "name": service.settings.api_title,
         "version": service.settings.api_version,
+        "dashboard": "/dashboard",
         "docs": "/docs",
         "health": "/health",
         "endpoints": {
@@ -35,10 +44,32 @@ def root(service: IncidentService = Depends(get_service)) -> dict:
             "analyze_batch": "/api/v1/incidents/analyze-batch",
             "incidents": "/api/v1/incidents",
             "stats": "/api/v1/incidents/stats",
+            "keyframes": "/api/v1/keyframes",
             "copilot": "/api/v1/copilot/ask",
             "alerts_ws": "/ws/alerts",
         },
     }
+
+
+@router.get("/dashboard", include_in_schema=False)
+def dashboard() -> FileResponse:
+    if not _DASHBOARD_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Dashboard file not found.")
+    return FileResponse(_DASHBOARD_PATH, media_type="text/html")
+
+
+@router.get("/api/v1/keyframes", tags=["incidents"])
+def get_keyframe(path: str = Query(..., min_length=1)) -> FileResponse:
+    """Safely serve a local evidence keyframe image inside data/ or runs/."""
+    candidate = Path(path)
+    resolved = (candidate if candidate.is_absolute() else _PROJECT_ROOT / candidate).resolve()
+    if resolved.suffix.casefold() not in _ALLOWED_IMAGE_SUFFIXES:
+        raise HTTPException(status_code=403, detail="Only image files (.jpg/.jpeg/.png/.webp) are allowed.")
+    if not any(resolved.is_relative_to(root.resolve()) for root in _ALLOWED_KEYFRAME_ROOTS):
+        raise HTTPException(status_code=403, detail="Keyframe path outside allowed directories.")
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Keyframe image not found.")
+    return FileResponse(resolved)
 
 
 @router.get("/health", response_model=HealthOut, tags=["system"])

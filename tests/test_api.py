@@ -197,6 +197,16 @@ def test_fastapi_endpoints_and_websocket() -> None:
     root = client.get("/")
     assert root.status_code == 200
     assert root.json()["docs"] == "/docs"
+    assert root.json()["dashboard"] == "/dashboard"
+
+    dash = client.get("/dashboard")
+    assert dash.status_code == 200
+    assert "Agentic Traffic Ops" in dash.text
+
+    # Safe keyframe endpoint blocks traversal & non-image files
+    assert client.get("/api/v1/keyframes", params={"path": "../../.env"}).status_code == 403
+    assert client.get("/api/v1/keyframes", params={"path": "data/knowledge_base/traffic_laws_and_protocols.md"}).status_code == 403
+    assert client.get("/api/v1/keyframes", params={"path": "runs/nonexistent_frame.jpg"}).status_code == 404
 
     health = client.get("/health")
     assert health.status_code == 200

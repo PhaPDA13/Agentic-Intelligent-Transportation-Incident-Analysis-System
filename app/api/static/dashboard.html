@@ -1,0 +1,1330 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agentic Traffic Ops — Trung tâm Điều hành Giao thông</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230284c7'/%3E%3Cpath d='M16 6L6 11l10 5 10-5-10-5zm-10 15l10 5 10-5M6 16l10 5 10-5' stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #0b101b;
+      --bg-elev: #111827;
+      --bg-card: #151e30;
+      --bg-card-hover: #1b2740;
+      --border: #25324a;
+      --text: #e8eef8;
+      --muted: #8fa1bf;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --high: #ef4444;
+      --high-soft: rgba(239, 68, 68, 0.15);
+      --med: #f59e0b;
+      --med-soft: rgba(245, 158, 11, 0.16);
+      --low: #22c55e;
+      --low-soft: rgba(34, 197, 94, 0.15);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.15);
+      --radius: 12px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.08), transparent 36%),
+        radial-gradient(circle at 88% 4%, rgba(167, 139, 250, 0.07), transparent 30%),
+        var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      min-height: 100vh;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Top bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 22px;
+      background: rgba(11, 16, 27, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #0284c7, #6366f1);
+      box-shadow: 0 4px 16px rgba(56, 189, 248, 0.25);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .topbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .ws-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .ws-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--med);
+    }
+    .ws-pill.live { color: #86efac; border-color: rgba(34, 197, 94, 0.4); }
+    .ws-pill.live .ws-dot {
+      background: var(--low);
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6);
+      animation: pulse 1.8s infinite;
+    }
+    .ws-pill.off { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+    .ws-pill.off .ws-dot { background: var(--high); }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55); }
+      70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    }
+
+    button, .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    button:hover { background: var(--bg-card-hover); border-color: #3a4f73; }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: #fff;
+    }
+    .btn-primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, #0ea5e9, #2563eb); }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.28); }
+
+    /* Main container */
+    .container {
+      max-width: 1460px;
+      margin: 0 auto;
+      padding: 18px 22px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* KPI cards */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 4px;
+      background: var(--accent);
+    }
+    .kpi-card.high::before { background: var(--high); }
+    .kpi-card.med::before { background: var(--med); }
+    .kpi-card.low::before { background: var(--low); }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 500; }
+    .kpi-value {
+      font-size: 28px;
+      font-weight: 800;
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.5px;
+    }
+    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .kpi-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: var(--accent-soft);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+    .kpi-card.high .kpi-icon { background: var(--high-soft); color: var(--high); }
+    .kpi-card.med .kpi-icon { background: var(--med-soft); color: var(--med); }
+    .kpi-card.low .kpi-icon { background: var(--low-soft); color: var(--low); }
+
+    /* Charts row */
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .panel {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .panel-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 12px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .panel-title span.meta {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .stacked-bar {
+      display: flex;
+      height: 18px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: #1d273b;
+      margin: 6px 0 12px;
+    }
+    .stacked-seg { height: 100%; transition: width 0.3s ease; }
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+    .bar-list { display: flex; flex-direction: column; gap: 9px; }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 140px 1fr 48px;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .bar-track {
+      height: 10px;
+      border-radius: 999px;
+      background: #1d273b;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+    .bar-count {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    /* Main workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(340px, 1.05fr) minmax(380px, 1.35fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .filters {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    input, select, textarea {
+      width: 100%;
+      background: #0d1424;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 8px 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+
+    .incident-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 600px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .incident-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 13px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .incident-card:hover { background: var(--bg-card-hover); border-color: #3c5379; }
+    .incident-card.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+    }
+    .ic-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      white-space: nowrap;
+    }
+    .badge.high { background: var(--high-soft); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .badge.medium { background: var(--med-soft); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .badge.low { background: var(--low-soft); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .badge.info { background: var(--accent-soft); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .badge.purple { background: var(--purple-soft); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.35); }
+
+    .ic-type { font-weight: 700; font-size: 13px; }
+    .ic-summary {
+      font-size: 12.2px;
+      color: #c5d1e6;
+      line-height: 1.45;
+      margin: 4px 0 7px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .ic-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      margin-bottom: 14px;
+    }
+    .tab-btn {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+      padding: 6px 12px;
+    }
+    .tab-btn:hover { background: var(--bg-card); color: var(--text); }
+    .tab-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: #bae6fd;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Detail view */
+    .section-block {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 11px;
+    }
+    .section-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      font-weight: 700;
+      margin: 0 0 8px;
+    }
+    .kv-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .kv-chip {
+      background: #0d1424;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 12px;
+    }
+    .kv-chip b { color: var(--muted); font-weight: 500; margin-right: 4px; }
+
+    .keyframes-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 8px;
+    }
+    .kf-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #090e18;
+    }
+    .kf-item img {
+      width: 100%;
+      height: 110px;
+      object-fit: cover;
+      display: block;
+      cursor: zoom-in;
+    }
+    .kf-cap {
+      font-size: 10.5px;
+      color: var(--muted);
+      padding: 4px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .law-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #0d1424;
+      border: 1px solid var(--border);
+      margin-bottom: 6px;
+      font-size: 12.2px;
+    }
+    .law-item:last-child { margin-bottom: 0; }
+    .action-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #d6e2f5;
+    }
+
+    /* Copilot chat */
+    .quick-prompts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .chip-btn {
+      font-size: 11.5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-weight: 500;
+      color: #bae6fd;
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.28);
+    }
+    .chat-box {
+      background: #0d1424;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      min-height: 300px;
+      max-height: 430px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .msg {
+      max-width: 92%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: #1d4ed8;
+      color: #fff;
+      border-bottom-right-radius: 2px;
+    }
+    .msg.bot {
+      align-self: flex-start;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 2px;
+    }
+    .msg-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .chat-form {
+      display: flex;
+      gap: 8px;
+    }
+
+    /* Manual event form */
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .form-field label {
+      display: block;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .form-field.full { grid-column: 1 / -1; }
+
+    .empty-state {
+      text-align: center;
+      padding: 36px 20px;
+      color: var(--muted);
+      font-size: 13px;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+    }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 360px;
+    }
+    .toast {
+      background: #161f33;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 12px 14px;
+      box-shadow: var(--shadow);
+      font-size: 12.5px;
+      animation: slideIn 0.2s ease;
+    }
+    .toast.high { border-left-color: var(--high); }
+    .toast.medium { border-left-color: var(--med); }
+    .toast-title { font-weight: 700; margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }
+    @keyframes slideIn {
+      from { transform: translateY(10px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    /* Image modal */
+    .modal {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(0, 0, 0, 0.85);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .modal.open { display: flex; }
+    .modal img {
+      max-width: 92vw;
+      max-height: 88vh;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+
+    @media (max-width: 1060px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .charts-grid, .workspace { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .kpi-grid, .filters, .form-grid { grid-template-columns: 1fr; }
+      .topbar, .container { padding-left: 14px; padding-right: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+          <path d="M2 17l10 5 10-5"/>
+          <path d="M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <div>
+        <h1>Agentic Traffic Ops</h1>
+        <p>Giám sát sự cố giao thông • LangGraph + Qdrant RAG • FastAPI</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <span id="wsStatus" class="ws-pill">
+        <span class="ws-dot"></span>
+        <span id="wsText">Đang kết nối WS...</span>
+      </span>
+      <button id="btnSeed" class="btn-primary" title="Gửi 3 sự cố mẫu vào hệ thống để demo ngay">
+        Nạp 3 sự cố mẫu
+      </button>
+      <button id="btnSimulate" class="btn-danger" title="Gửi 1 vụ va chạm cấp 3 mới để kiểm tra cảnh báo real-time">
+        Mô phỏng cảnh báo WS
+      </button>
+      <button id="btnRefresh">Làm mới</button>
+      <a class="btn" href="/docs" target="_blank" rel="noopener">Swagger UI</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- KPI Row -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div>
+          <div class="kpi-label">Tổng số sự cố</div>
+          <div class="kpi-value" id="kpiTotal">0</div>
+          <div class="kpi-sub" id="kpiCameras">0 camera</div>
+        </div>
+        <div class="kpi-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-6"/></svg>
+        </div>
+      </div>
+
+      <div class="kpi-card high">
+        <div>
+          <div class="kpi-label">Nghiêm trọng (Cấp 3)</div>
+          <div class="kpi-value" id="kpiHigh">0</div>
+          <div class="kpi-sub">Va chạm / khẩn cấp</div>
+        </div>
+        <div class="kpi-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+      </div>
+
+      <div class="kpi-card med">
+        <div>
+          <div class="kpi-label">Trung bình (Cấp 2)</div>
+          <div class="kpi-value" id="kpiMed">0</div>
+          <div class="kpi-sub">Ùn tắc / chắn làn</div>
+        </div>
+        <div class="kpi-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        </div>
+      </div>
+
+      <div class="kpi-card low">
+        <div>
+          <div class="kpi-label">Nhẹ (Cấp 1 — Chỉ ghi log)</div>
+          <div class="kpi-value" id="kpiLow">0</div>
+          <div class="kpi-sub">Cảnh báo giả / không cản trở</div>
+        </div>
+        <div class="kpi-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- Charts Row -->
+    <section class="charts-grid">
+      <div class="panel">
+        <div class="panel-title">
+          <span>Tỷ lệ theo mức độ nghiêm trọng</span>
+          <span class="meta" id="healthMeta">Backend: --</span>
+        </div>
+        <div class="stacked-bar" id="severityBar"></div>
+        <div class="legend-row" id="severityLegend"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">
+          <span>Phân bố theo loại sự cố</span>
+          <span class="meta" id="typesMeta">Cập nhật tự động</span>
+        </div>
+        <div class="bar-list" id="typeBars"></div>
+      </div>
+    </section>
+
+    <!-- Main Workspace -->
+    <section class="workspace">
+      <!-- Left: Incident list -->
+      <div class="panel">
+        <div class="panel-title">
+          <span>Danh sách sự cố</span>
+          <span class="meta" id="listCount">0 mục</span>
+        </div>
+        <div class="filters">
+          <input id="filterSearch" type="search" placeholder="Tìm event_id, mô tả, camera...">
+          <select id="filterSeverity">
+            <option value="">Tất cả mức độ</option>
+            <option value="3">Cấp 3 — Nghiêm trọng</option>
+            <option value="2">Cấp 2 — Trung bình</option>
+            <option value="1">Cấp 1 — Nhẹ</option>
+          </select>
+          <select id="filterType">
+            <option value="">Tất cả loại</option>
+            <option value="potential_collision">Va chạm tiềm ẩn</option>
+            <option value="congestion">Ùn tắc cục bộ</option>
+            <option value="stopped_vehicle">Xe dừng đỗ</option>
+          </select>
+        </div>
+        <div class="incident-list" id="incidentList"></div>
+      </div>
+
+      <!-- Right: Tabs -->
+      <div class="panel">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="detail">Chi tiết sự cố</button>
+          <button class="tab-btn" data-tab="copilot">Traffic Copilot</button>
+          <button class="tab-btn" data-tab="submit">Gửi sự cố mới</button>
+        </div>
+
+        <div class="tab-pane active" id="tab-detail">
+          <div id="detailContainer" class="empty-state">
+            Chọn một sự cố ở cột bên trái (hoặc bấm <b>Nạp 3 sự cố mẫu</b>) để xem phân tích VLM, ảnh bằng chứng, trích dẫn luật Qdrant và khuyến nghị điều phối.
+          </div>
+        </div>
+
+        <div class="tab-pane" id="tab-copilot">
+          <div class="quick-prompts">
+            <button class="chip-btn" data-q="Thống kê các vụ va chạm nghiêm trọng">Thống kê va chạm</button>
+            <button class="chip-btn" data-q="Tình hình ùn tắc giao thông cục bộ">Tình hình ùn tắc</button>
+            <button class="chip-btn" data-q="Xe dừng đỗ bất thường trên làn">Xe dừng đỗ</button>
+            <button class="chip-btn" data-q="Quy định xử lý khi cản trở xe cứu thương">Xe cứu thương bị cản</button>
+          </div>
+          <div class="chat-box" id="chatBox">
+            <div class="msg bot">Xin chào! Hãy đặt câu hỏi về lịch sử sự cố hoặc quy định giao thông. Mình sẽ truy vấn SQL DB kết hợp Qdrant RAG để trả lời.</div>
+          </div>
+          <form class="chat-form" id="chatForm">
+            <input id="chatInput" type="text" placeholder="Ví dụ: Có vụ va chạm nào gần đây không?" autocomplete="off" required>
+            <button type="submit" class="btn-primary">Hỏi</button>
+          </form>
+        </div>
+
+        <div class="tab-pane" id="tab-submit">
+          <form id="manualForm" class="form-grid">
+            <div class="form-field">
+              <label for="mEventId">Mã sự kiện (event_id)</label>
+              <input id="mEventId" required placeholder="vd: manual_cam01_001">
+            </div>
+            <div class="form-field">
+              <label for="mCameraId">Camera ID</label>
+              <input id="mCameraId" required value="cam_demo_01">
+            </div>
+            <div class="form-field">
+              <label for="mType">Loại sự cố</label>
+              <select id="mType">
+                <option value="potential_collision">Va chạm tiềm ẩn (potential_collision)</option>
+                <option value="congestion">Ùn tắc cục bộ (congestion)</option>
+                <option value="stopped_vehicle">Xe dừng đỗ bất thường (stopped_vehicle)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="mTracks">ID xe liên quan (cách nhau dấu phẩy)</label>
+              <input id="mTracks" value="5, 9">
+            </div>
+            <div class="form-field full">
+              <label for="mSummary">Mô tả từ CV Engine</label>
+              <textarea id="mSummary" rows="3" placeholder="Mô tả ngắn gọn hiện tượng phát hiện từ camera...">Phát hiện hai phương tiện giảm tốc đột ngột và giao nhau trên làn chính.</textarea>
+            </div>
+            <div class="form-field full">
+              <button type="submit" class="btn-primary">Gửi qua LangGraph + Qdrant &amp; Lưu DB</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+  <div class="modal" id="imgModal"><img id="modalImg" src="" alt="Keyframe preview"></div>
+
+  <script>
+    const TYPE_LABELS = {
+      potential_collision: "Va chạm tiềm ẩn",
+      congestion: "Ùn tắc cục bộ",
+      stopped_vehicle: "Xe dừng đỗ",
+    };
+    const SEVERITY_LABELS = {
+      high: "Cấp 3 • Nghiêm trọng",
+      medium: "Cấp 2 • Trung bình",
+      low: "Cấp 1 • Nhẹ",
+    };
+    const TYPE_COLORS = {
+      potential_collision: "#ef4444",
+      congestion: "#f59e0b",
+      stopped_vehicle: "#38bdf8",
+    };
+
+    const state = {
+      incidents: [],
+      stats: { total: 0, by_severity: {}, by_type: {}, by_camera: {} },
+      selectedEventId: null,
+      ws: null,
+      wsTimer: null,
+    };
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+
+    function typeLabel(t) { return TYPE_LABELS[t] || t; }
+    function sevLabel(s) { return SEVERITY_LABELS[s] || s; }
+
+    function showToast(title, body, level = "info", onClickEventId = null) {
+      const wrap = document.getElementById("toastWrap");
+      const el = document.createElement("div");
+      el.className = `toast ${level}`;
+      el.innerHTML = `
+        <div class="toast-title">
+          <span>${escapeHtml(title)}</span>
+          <button style="padding:1px 6px;font-size:11px" data-close="1">×</button>
+        </div>
+        <div style="color:#c9d6ea;line-height:1.45">${escapeHtml(body)}</div>
+        ${onClickEventId ? `<div style="margin-top:8px"><button class="chip-btn" data-open="${escapeHtml(onClickEventId)}">Xem chi tiết</button></div>` : ""}
+      `;
+      el.querySelector('[data-close="1"]').onclick = () => el.remove();
+      const openBtn = el.querySelector("[data-open]");
+      if (openBtn) {
+        openBtn.onclick = () => {
+          selectIncident(onClickEventId);
+          switchTab("detail");
+          el.remove();
+        };
+      }
+      wrap.prepend(el);
+      setTimeout(() => el.remove(), 6500);
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
+    }
+
+    async function fetchJson(url, options = {}) {
+      const resp = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options,
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(`HTTP ${resp.status}: ${text.slice(0, 200)}`);
+      }
+      return resp.json();
+    }
+
+    async function loadHealth() {
+      try {
+        const h = await fetchJson("/health");
+        document.getElementById("healthMeta").textContent = `VLM: ${h.vlm_provider_mode} • v${h.version}`;
+      } catch {
+        document.getElementById("healthMeta").textContent = "Backend không phản hồi";
+      }
+    }
+
+    async function refreshAll() {
+      try {
+        const sev = document.getElementById("filterSeverity").value;
+        const type = document.getElementById("filterType").value;
+        const params = new URLSearchParams({ limit: "100" });
+        if (sev) params.set("severity_level", sev);
+        if (type) params.set("anomaly_type", type);
+
+        const [stats, listed] = await Promise.all([
+          fetchJson("/api/v1/incidents/stats"),
+          fetchJson(`/api/v1/incidents?${params.toString()}`),
+        ]);
+        state.stats = stats;
+        state.incidents = listed.items || [];
+        renderStats();
+        renderList();
+        if (state.selectedEventId) {
+          const updated = state.incidents.find(i => i.event_id === state.selectedEventId);
+          if (updated) renderDetail(updated);
+        }
+      } catch (err) {
+        showToast("Lỗi tải dữ liệu", err.message, "high");
+      }
+    }
+
+    function renderStats() {
+      const s = state.stats;
+      const high = s.by_severity?.high || 0;
+      const med = s.by_severity?.medium || 0;
+      const low = s.by_severity?.low || 0;
+      const total = s.total || 0;
+      const camCount = Object.keys(s.by_camera || {}).length;
+
+      document.getElementById("kpiTotal").textContent = total;
+      document.getElementById("kpiHigh").textContent = high;
+      document.getElementById("kpiMed").textContent = med;
+      document.getElementById("kpiLow").textContent = low;
+      document.getElementById("kpiCameras").textContent = `${camCount} camera hoạt động`;
+
+      const denom = Math.max(1, total);
+      document.getElementById("severityBar").innerHTML = `
+        <div class="stacked-seg" style="width:${(high / denom * 100).toFixed(1)}%;background:var(--high)"></div>
+        <div class="stacked-seg" style="width:${(med / denom * 100).toFixed(1)}%;background:var(--med)"></div>
+        <div class="stacked-seg" style="width:${(low / denom * 100).toFixed(1)}%;background:var(--low)"></div>
+      `;
+      document.getElementById("severityLegend").innerHTML = `
+        <span class="legend-item"><i class="swatch" style="background:var(--high)"></i>Cấp 3: <b>${high}</b> (${total ? Math.round(high / total * 100) : 0}%)</span>
+        <span class="legend-item"><i class="swatch" style="background:var(--med)"></i>Cấp 2: <b>${med}</b> (${total ? Math.round(med / total * 100) : 0}%)</span>
+        <span class="legend-item"><i class="swatch" style="background:var(--low)"></i>Cấp 1: <b>${low}</b> (${total ? Math.round(low / total * 100) : 0}%)</span>
+      `;
+
+      const entries = Object.entries(s.by_type || {});
+      const maxVal = Math.max(1, ...entries.map(([, c]) => c));
+      if (!entries.length) {
+        document.getElementById("typeBars").innerHTML = `<div style="color:var(--muted);font-size:12px">Chưa có dữ liệu sự cố. Hãy bấm <b>Nạp 3 sự cố mẫu</b> ở góc trên phải.</div>`;
+      } else {
+        document.getElementById("typeBars").innerHTML = entries
+          .sort((a, b) => b[1] - a[1])
+          .map(([t, c]) => `
+            <div class="bar-row">
+              <span>${escapeHtml(typeLabel(t))}</span>
+              <div class="bar-track"><div class="bar-fill" style="width:${(c / maxVal * 100).toFixed(1)}%;background:${TYPE_COLORS[t] || '#38bdf8'}"></div></div>
+              <span class="bar-count">${c}</span>
+            </div>
+          `).join("");
+      }
+    }
+
+    function filteredIncidents() {
+      const q = document.getElementById("filterSearch").value.trim().toLowerCase();
+      if (!q) return state.incidents;
+      return state.incidents.filter(i =>
+        (i.event_id || "").toLowerCase().includes(q) ||
+        (i.summary || "").toLowerCase().includes(q) ||
+        (i.camera_id || "").toLowerCase().includes(q) ||
+        (i.anomaly_type || "").toLowerCase().includes(q)
+      );
+    }
+
+    function renderList() {
+      const items = filteredIncidents();
+      document.getElementById("listCount").textContent = `${items.length} mục`;
+      const container = document.getElementById("incidentList");
+      if (!items.length) {
+        container.innerHTML = `<div class="empty-state">Chưa có sự cố khớp bộ lọc.</div>`;
+        return;
+      }
+      container.innerHTML = items.map(item => `
+        <article class="incident-card ${item.event_id === state.selectedEventId ? "active" : ""}" data-id="${escapeHtml(item.event_id)}">
+          <div class="ic-top">
+            <span class="ic-type">${escapeHtml(typeLabel(item.anomaly_type))}</span>
+            <span class="badge ${escapeHtml(item.severity_label)}">${escapeHtml(sevLabel(item.severity_label))}</span>
+          </div>
+          <div class="ic-summary">${escapeHtml(item.summary || "(Chưa có mô tả)")}</div>
+          <div class="ic-meta">
+            <span>Camera: <b>${escapeHtml(item.camera_id)}</b></span>
+            <span>t=${Number(item.timestamp_s || 0).toFixed(1)}s</span>
+            <span>VLM: ${escapeHtml(item.vlm_provider_used || "-")}</span>
+          </div>
+        </article>
+      `).join("");
+
+      container.querySelectorAll(".incident-card").forEach(card => {
+        card.onclick = () => selectIncident(card.dataset.id);
+      });
+    }
+
+    function selectIncident(eventId) {
+      state.selectedEventId = eventId;
+      renderList();
+      const item = state.incidents.find(i => i.event_id === eventId);
+      if (item) {
+        renderDetail(item);
+        switchTab("detail");
+      }
+    }
+
+    function renderDetail(item) {
+      const container = document.getElementById("detailContainer");
+      container.className = "";
+      const metricsEntries = Object.entries(item.metrics || {});
+      const scene = item.scene_analysis || {};
+      const laws = item.legal_references || [];
+      const actions = item.recommended_actions || [];
+      const keyframes = item.keyframe_paths || [];
+
+      container.innerHTML = `
+        <div class="section-block">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+            <div style="font-weight:700;font-size:15px">${escapeHtml(typeLabel(item.anomaly_type))}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <span class="badge ${escapeHtml(item.severity_label)}">${escapeHtml(sevLabel(item.severity_label))}</span>
+              <span class="badge info">${escapeHtml(item.routing_action)}</span>
+            </div>
+          </div>
+          <div style="font-size:13px;line-height:1.5;color:#dbe7f8;margin-bottom:10px">${escapeHtml(item.summary || "-")}</div>
+          <div class="kv-grid">
+            <span class="kv-chip"><b>ID</b>${escapeHtml(item.event_id)}</span>
+            <span class="kv-chip"><b>Camera</b>${escapeHtml(item.camera_id)}</span>
+            <span class="kv-chip"><b>Track IDs</b>${escapeHtml((item.involved_track_ids || []).join(", ") || "-")}</span>
+            <span class="kv-chip"><b>Provider</b>${escapeHtml(item.vlm_provider_used || "-")}</span>
+          </div>
+          <div style="margin-top:8px;font-size:12px;color:var(--muted)"><b>Lý do định tuyến:</b> ${escapeHtml(item.routing_reason || "-")}</div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-label">Ảnh bằng chứng (Keyframes)</div>
+          ${keyframes.length ? `
+            <div class="keyframes-grid">
+              ${keyframes.map(p => {
+                const url = `/api/v1/keyframes?path=${encodeURIComponent(p)}`;
+                const name = p.split("/").pop().split("\\").pop();
+                return `
+                  <div class="kf-item">
+                    <img src="${url}" alt="${escapeHtml(name)}" loading="lazy" data-full="${url}" onerror="this.style.display='none'">
+                    <div class="kf-cap" title="${escapeHtml(p)}">${escapeHtml(name)}</div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : `<div style="font-size:12px;color:var(--muted)">Không có ảnh keyframe đính kèm.</div>`}
+        </div>
+
+        <div class="section-block">
+          <div class="section-label">Chỉ số động học (CV Engine) &amp; Ngữ cảnh VLM</div>
+          <div class="kv-grid">
+            ${metricsEntries.map(([k, v]) => `<span class="kv-chip"><b>${escapeHtml(k)}</b>${escapeHtml(typeof v === "object" ? JSON.stringify(v) : v)}</span>`).join("") || `<span style="font-size:12px;color:var(--muted)">Không có metrics</span>`}
+            ${scene.probable_cause ? `<span class="kv-chip"><b>Nguyên nhân</b>${escapeHtml(scene.probable_cause)}</span>` : ""}
+            ${scene.false_positive_risk ? `<span class="kv-chip"><b>Rủi ro cảnh báo giả</b>${escapeHtml(scene.false_positive_risk)}</span>` : ""}
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-label">Trích dẫn luật &amp; quy trình (Qdrant RAG)</div>
+          ${laws.length ? laws.map(l => `
+            <div class="law-item">
+              <div>
+                <div style="font-weight:600">${escapeHtml(l.section)}</div>
+                <div style="font-size:11px;color:var(--muted)">${escapeHtml(l.source)}</div>
+              </div>
+              <span class="badge purple">score ${Number(l.score || 0).toFixed(3)}</span>
+            </div>
+          `).join("") : `<div style="font-size:12px;color:var(--muted)">Chưa có trích dẫn RAG.</div>`}
+        </div>
+
+        <div class="section-block" style="margin-bottom:0">
+          <div class="section-label">Khuyến nghị điều phối</div>
+          ${actions.length ? `<ul class="action-list">${actions.map(a => `<li>${escapeHtml(a)}</li>`).join("")}</ul>` : `<div style="font-size:12px;color:var(--muted)">Sự cố nhẹ — chỉ ghi log theo dõi.</div>`}
+        </div>
+      `;
+
+      container.querySelectorAll("img[data-full]").forEach(img => {
+        img.onclick = () => {
+          document.getElementById("modalImg").src = img.dataset.full;
+          document.getElementById("imgModal").classList.add("open");
+        };
+      });
+    }
+
+    function connectWebSocket() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const pill = document.getElementById("wsStatus");
+      const text = document.getElementById("wsText");
+      try {
+        const ws = new WebSocket(`${proto}://${location.host}/ws/alerts`);
+        state.ws = ws;
+        ws.onopen = () => {
+          pill.className = "ws-pill live";
+          text.textContent = "WS Live (/ws/alerts)";
+          if (state.wsTimer) clearInterval(state.wsTimer);
+          state.wsTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+          }, 25000);
+        };
+        ws.onmessage = (event) => {
+          if (event.data === "pong") return;
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "incident_alert" && msg.data) {
+              const d = msg.data;
+              showToast(
+                `Cảnh báo mới • ${sevLabel(d.severity_label)}`,
+                `${typeLabel(d.anomaly_type)} tại ${d.camera_id}: ${d.summary}`,
+                d.severity_label,
+                d.event_id
+              );
+              refreshAll();
+            }
+          } catch {}
+        };
+        ws.onclose = () => {
+          pill.className = "ws-pill off";
+          text.textContent = "Mất kết nối WS • thử lại...";
+          if (state.wsTimer) clearInterval(state.wsTimer);
+          setTimeout(connectWebSocket, 3000);
+        };
+        ws.onerror = () => ws.close();
+      } catch {
+        pill.className = "ws-pill off";
+        text.textContent = "Không mở được WS";
+      }
+    }
+
+    async function seedDemoEvents() {
+      const btn = document.getElementById("btnSeed");
+      btn.disabled = true;
+      try {
+        const sample = [
+          {
+            event_id: "vn2v_after_stopped_f000408_demo01",
+            anomaly_type: "stopped_vehicle",
+            camera_id: "vn2v_evening_rain_after",
+            frame_index: 408,
+            timestamp_s: 18.5,
+            involved_track_ids: [12],
+            metrics: { class_name: "truck", stopped_duration_s: 16.2, speed: 0.4, speed_unit: "km/h", calibrated: true },
+            summary: "Track #12 (truck) stationary for 16.2s (speed 0.4 km/h).",
+            keyframe_paths: [
+              "data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000289.jpg",
+              "data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000408.jpg",
+            ],
+          },
+          {
+            event_id: "vn2v_after_congestion_f000765_demo02",
+            anomaly_type: "congestion",
+            camera_id: "vn2v_evening_rain_after",
+            frame_index: 765,
+            timestamp_s: 42.0,
+            involved_track_ids: [3, 7, 11, 14, 18, 21, 22, 25],
+            metrics: { vehicle_count: 8, vehicles_per_m2: 0.082, avg_speed: 8.4, speed_unit: "km/h", duration_s: 5.5, calibrated: true },
+            summary: "Congestion detected: 8 vehicles, avg speed 8.4 km/h sustained for 5.5s.",
+            keyframe_paths: [
+              "data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000685.jpg",
+              "data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000765.jpg",
+            ],
+          },
+          {
+            event_id: "vn2v_after_collision_f000840_demo03",
+            anomaly_type: "potential_collision",
+            camera_id: "vn2v_evening_rain_after",
+            frame_index: 840,
+            timestamp_s: 67.3,
+            involved_track_ids: [5, 9],
+            metrics: { iou: 0.34, speeds: { "5": 2.1, "9": 3.5 }, speed_unit: "km/h", accelerations: { "5": -5.8, "9": -4.6 }, accel_unit: "m/s^2", calibrated: true },
+            summary: "Potential collision between #5 and #9 (IoU=0.34, sudden deceleration toward stop).",
+            keyframe_paths: [
+              "data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000765.jpg",
+              "data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000840.jpg",
+            ],
+          },
+        ];
+        await fetchJson("/api/v1/incidents/analyze-batch", { method: "POST", body: JSON.stringify(sample) });
+        await refreshAll();
+        selectIncident(sample[2].event_id);
+      } catch (err) {
+        showToast("Không nạp được sự cố mẫu", err.message, "high");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function simulateAlert() {
+      const btn = document.getElementById("btnSimulate");
+      btn.disabled = true;
+      try {
+        const suffix = Math.random().toString(36).slice(2, 7);
+        const ev = {
+          event_id: `sim_collision_${suffix}`,
+          anomaly_type: "potential_collision",
+          camera_id: "cam_ngatu_demo",
+          frame_index: Math.floor(Math.random() * 1000),
+          timestamp_s: Number((Math.random() * 120).toFixed(1)),
+          involved_track_ids: [14, 27],
+          metrics: { iou: 0.41, speed_unit: "km/h", calibrated: true },
+          summary: "Mô phỏng va chạm giữa xe máy và ô tô tại làn giữa.",
+          keyframe_paths: ["data/VN2V-Weather/sample/images/val/evening_rain_after_frame_000840.jpg"],
+        };
+        const rec = await fetchJson("/api/v1/incidents/analyze", { method: "POST", body: JSON.stringify(ev) });
+        await refreshAll();
+        selectIncident(rec.event_id);
+      } catch (err) {
+        showToast("Lỗi mô phỏng sự cố", err.message, "high");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function appendMessage(role, text, matched = [], laws = []) {
+      const box = document.getElementById("chatBox");
+      const el = document.createElement("div");
+      el.className = `msg ${role}`;
+      el.textContent = text;
+      if (role === "bot" && (matched.length || laws.length)) {
+        const links = document.createElement("div");
+        links.className = "msg-links";
+        matched.slice(0, 3).forEach(m => {
+          const b = document.createElement("button");
+          b.className = "chip-btn";
+          b.textContent = `Mở ${m.event_id}`;
+          b.onclick = () => selectIncident(m.event_id);
+          links.appendChild(b);
+        });
+        laws.slice(0, 2).forEach(l => {
+          const span = document.createElement("span");
+          span.className = "badge purple";
+          span.textContent = `${l.section} (${Number(l.score || 0).toFixed(2)})`;
+          links.appendChild(span);
+        });
+        el.appendChild(links);
+      }
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function askCopilot(question) {
+      if (!question.trim()) return;
+      appendMessage("user", question);
+      try {
+        const res = await fetchJson("/api/v1/copilot/ask", {
+          method: "POST",
+          body: JSON.stringify({ question, top_k: 3 }),
+        });
+        appendMessage("bot", res.answer, res.matching_incidents || [], res.legal_references || []);
+      } catch (err) {
+        appendMessage("bot", `Lỗi gọi Copilot: ${err.message}`);
+      }
+    }
+
+    // Event bindings
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.onclick = () => switchTab(btn.dataset.tab);
+    });
+    document.getElementById("btnSeed").onclick = seedDemoEvents;
+    document.getElementById("btnSimulate").onclick = simulateAlert;
+    document.getElementById("btnRefresh").onclick = refreshAll;
+    document.getElementById("filterSearch").oninput = renderList;
+    document.getElementById("filterSeverity").onchange = refreshAll;
+    document.getElementById("filterType").onchange = refreshAll;
+    document.getElementById("imgModal").onclick = () => document.getElementById("imgModal").classList.remove("open");
+
+    document.querySelectorAll(".quick-prompts .chip-btn").forEach(b => {
+      b.onclick = () => askCopilot(b.dataset.q);
+    });
+    document.getElementById("chatForm").onsubmit = (e) => {
+      e.preventDefault();
+      const input = document.getElementById("chatInput");
+      const q = input.value;
+      input.value = "";
+      askCopilot(q);
+    };
+
+    document.getElementById("mEventId").value = `manual_${Date.now().toString(36)}`;
+    document.getElementById("manualForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const trackRaw = document.getElementById("mTracks").value;
+      const trackIds = trackRaw.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !Number.isNaN(n));
+      const payload = {
+        event_id: document.getElementById("mEventId").value.trim(),
+        camera_id: document.getElementById("mCameraId").value.trim(),
+        anomaly_type: document.getElementById("mType").value,
+        involved_track_ids: trackIds,
+        summary: document.getElementById("mSummary").value.trim(),
+        timestamp_s: 0.0,
+        metrics: {},
+        keyframe_paths: [],
+      };
+      try {
+        const rec = await fetchJson("/api/v1/incidents/analyze", { method: "POST", body: JSON.stringify(payload) });
+        document.getElementById("mEventId").value = `manual_${Date.now().toString(36)}`;
+        await refreshAll();
+        selectIncident(rec.event_id);
+        showToast("Đã phân tích & lưu sự cố", `${rec.event_id} → ${sevLabel(rec.severity_label)}`, rec.severity_label);
+      } catch (err) {
+        showToast("Gửi sự cố thất bại", err.message, "high");
+      }
+    };
+
+    // Init
+    loadHealth();
+    refreshAll();
+    connectWebSocket();
+  </script>
+</body>
+</html>
