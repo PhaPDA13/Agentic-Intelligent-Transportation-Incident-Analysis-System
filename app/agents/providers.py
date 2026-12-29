@@ -68,7 +68,7 @@ class GeminiVLMProvider:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         timeout_s: float = 45.0,
         client: httpx.Client | None = None,
     ) -> None:
@@ -303,7 +303,7 @@ def build_vlm_provider_from_env(mode: str | None = None) -> VLMProvider:
     """Create a VLM provider using environment variables (default: Gemini -> Qwen fallback)."""
     selected = (mode or os.getenv("VLM_PROVIDER", "auto")).strip().casefold()
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     qwen_base = os.getenv("QWEN_BASE_URL", "http://localhost:11434/v1").strip()
     qwen_model = os.getenv("QWEN_MODEL", "qwen2.5vl:7b").strip() or "qwen2.5vl:7b"
     qwen_key = os.getenv("QWEN_API_KEY", "").strip() or None

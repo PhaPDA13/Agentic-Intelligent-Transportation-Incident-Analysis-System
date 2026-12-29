@@ -6,6 +6,7 @@
 # Local datasets, model weights, and training outputs
 /data/VN2V-Weather/
 /data/MIO-TCD/
+/data/videos/
 /data/qdrant_db/
 /data/*.db
 /runs/
