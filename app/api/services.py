@@ -10,6 +10,7 @@ from threading import RLock
 from typing import Any, Callable
 
 from app.agents.graph import build_incident_graph, event_to_initial_state
+from app.agents.nodes import report_generator_node, severity_router_node
 from app.agents.providers import VLMProvider, build_vlm_provider_from_env
 from app.core.config import Settings
 from app.core.evidence import MAX_EVIDENCE_BYTES, EvidenceError, load_uploads
@@ -145,6 +146,23 @@ class IncidentService:
         result = dict(self._get_graph().invoke(state))
         return self.incident_store.save_workflow_result(result)
 
+    async def analyze_capture(self, event: dict, *, use_vlm: bool) -> dict:
+        if use_vlm:
+            return await self.analyze_event(event)
+        # A local-only profile never initializes an external model or vector service.
+        state = event_to_initial_state(event)
+        state.update(
+            vlm_provider_used="cv_only",
+            scene_analysis={"incident_type": "unknown", "probable_cause": "cv_only",
+                            "summary": event.get("summary", "")},
+        )
+        state.update(severity_router_node(state))
+        state.update(report_generator_node(state))
+        record = await asyncio.to_thread(self.incident_store.save_workflow_result, state)
+        if record["severity_level"] >= 2:
+            await self.broadcaster.broadcast({"type": "incident_alert", "data": record})
+        return record
+
     async def analyze_event(self, event: dict[str, Any]) -> dict[str, Any]:
         return (await self.analyze_batch([event]))[0]
 
@@ -217,6 +235,7 @@ class IncidentService:
         offset: int = 0,
         incident_types: list[str] | None = None,
         search: str | None = None,
+        session_id: int | None = None,
     ) -> dict[str, Any]:
         total, items = self.incident_store.list_incidents(
             camera_id=camera_id,
@@ -226,16 +245,19 @@ class IncidentService:
             offset=offset,
             incident_types=incident_types,
             search=search,
+            session_id=session_id,
         )
         return {"total": total, "items": items}
 
     def get_incident(self, event_id: str) -> dict[str, Any] | None:
         return self.incident_store.get_by_event_id(event_id)
 
-    def get_stats(self, camera_id: str | None = None) -> dict[str, Any]:
-        return self.incident_store.stats(camera_id=camera_id)
+    def get_stats(self, camera_id: str | None = None, session_id: int | None = None) -> dict[str, Any]:
+        return self.incident_store.stats(camera_id=camera_id, session_id=session_id)
 
-    def ask_copilot(self, question: str, camera_id: str | None = None, top_k: int = 3) -> dict[str, Any]:
+    def ask_copilot(
+        self, question: str, camera_id: str | None = None, top_k: int = 3, session_id: int | None = None,
+    ) -> dict[str, Any]:
         """Traffic Copilot combining structured incident DB queries with Qdrant law RAG."""
         types, severity_level = _question_filters(question)
         norm = _words(question)
@@ -290,6 +312,7 @@ class IncidentService:
                 camera_id=camera_id,
                 severity_level=severity_level,
                 incident_types=effective_types,
+                session_id=session_id,
                 since=since.astimezone(timezone.utc).isoformat() if since else None,
                 limit=5,
             )
@@ -355,7 +378,7 @@ class IncidentService:
                     short = raw_summary if len(raw_summary) <= 140 else raw_summary[:137] + "..."
                     if short.startswith("{"):
                         short = "Đã lưu phân tích — bấm vào thẻ để xem chi tiết."
-                    if item["vlm_provider_used"] == "cv_only_fallback":
+                    if item["vlm_provider_used"] in ("cv_only", "cv_only_fallback"):
                         short = f"Chưa xác minh bằng VLM. {short}"
                     elif item["vlm_provider_used"].startswith("mock"):
                         short = f"Phân tích giả lập. {short}"

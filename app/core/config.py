@@ -7,6 +7,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def load_dotenv_file(path: str | Path = ".env") -> None:
@@ -38,12 +39,18 @@ class Settings:
     knowledge_base_dir: str = "data/knowledge_base"
     rag_top_k: int = 3
     viewer_token: str = field(default="", repr=False)
+    operator_token: str = field(default="", repr=False)
+    camera_streams: dict[str, str] = field(default_factory=dict, repr=False)
+    videos_dir: str = "data/videos"
+    camera_limit: int = 4
     camera_tokens: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         tokens = list(self.camera_tokens.values())
+        if self.operator_token:
+            tokens.append(self.operator_token)
         if self.viewer_token in tokens or len(set(tokens)) != len(tokens):
-            raise ValueError("Use a distinct token for the viewer and each camera.")
+            raise ValueError("Use a distinct token for the operator, viewer and each camera.")
 
 
 def _camera_tokens(raw: str) -> dict[str, str]:
@@ -59,6 +66,21 @@ def _camera_tokens(raw: str) -> dict[str, str]:
     ):
         raise ValueError("CAMERA_TOKENS must map camera IDs to printable ASCII tokens without spaces.")
     return tokens
+
+
+def _camera_streams(raw: str) -> dict[str, str]:
+    try:
+        sources = json.loads(raw or "{}")
+        if isinstance(sources, dict) and all(
+            re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
+            and isinstance(url, str) and urlsplit(url).scheme in {"rtsp", "rtsps", "http", "https"}
+            and urlsplit(url).hostname and not any(c.isspace() for c in url)
+            for name, url in sources.items()
+        ):
+            return sources
+    except ValueError:
+        pass
+    raise ValueError("CAMERA_STREAMS must map source names to RTSP or HTTP(S) endpoints.")
 
 
 def get_settings(env_file: str | Path = ".env") -> Settings:
@@ -79,6 +101,10 @@ def get_settings(env_file: str | Path = ".env") -> Settings:
         qdrant_collection=os.getenv("QDRANT_COLLECTION", "traffic_laws").strip() or "traffic_laws",
         knowledge_base_dir=os.getenv("KNOWLEDGE_BASE_DIR", "data/knowledge_base").strip() or "data/knowledge_base",
         rag_top_k=top_k,
+        operator_token=os.getenv("OPERATOR_TOKEN", "").strip(),
+        camera_streams=_camera_streams(os.getenv("CAMERA_STREAMS", "").strip()),
+        videos_dir=os.getenv("VIDEOS_DIR", "data/videos").strip() or "data/videos",
+        camera_limit=max(1, min(16, int(os.getenv("CAMERA_LIMIT", "4")))),
         viewer_token=os.getenv("VIEWER_TOKEN", "").strip(),
         camera_tokens=_camera_tokens(os.getenv("CAMERA_TOKENS", "").strip()),
     )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -113,6 +113,12 @@ def dashboard(request: Request) -> FileResponse:
     return response
 
 
+@router.get("/dashboard-assets/{asset}", include_in_schema=False)
+def dashboard_asset(asset: Literal["control.js", "control.css"]) -> FileResponse:
+    return FileResponse(_DASHBOARD_PATH.with_name(asset), headers={"Cache-Control": "no-cache"},
+                        media_type="text/javascript" if asset.endswith(".js") else "text/css")
+
+
 @router.get("/api/v1/keyframes", tags=["incidents"], dependencies=_viewer)
 def get_keyframe(
     path: str = Query(..., min_length=1),
@@ -167,6 +173,7 @@ def list_incidents(
     anomaly_type: str | None = Query(default=None),
     incident_type: str | None = Query(default=None),
     search: str | None = Query(default=None, max_length=300),
+    session_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     service: IncidentService = Depends(get_service),
@@ -177,6 +184,7 @@ def list_incidents(
         anomaly_type=anomaly_type,
         incident_types=[incident_type] if incident_type else None,
         search=search,
+        session_id=session_id,
         limit=limit,
         offset=offset,
     )
@@ -184,10 +192,11 @@ def list_incidents(
 
 @router.get("/api/v1/incidents/stats", response_model=IncidentStatsOut, tags=["incidents"], dependencies=_viewer)
 def incident_stats(
+    session_id: int | None = Query(default=None, ge=1),
     camera_id: str | None = Query(default=None),
     service: IncidentService = Depends(get_service),
 ) -> dict:
-    return service.get_stats(camera_id=camera_id)
+    return service.get_stats(camera_id=camera_id, session_id=session_id)
 
 
 @router.get("/api/v1/incidents/{event_id}", response_model=IncidentRecordOut, tags=["incidents"], dependencies=_viewer)
@@ -217,8 +226,8 @@ def get_traffic_status(service: IncidentService = Depends(get_service)) -> dict:
 
 
 @router.get("/api/v1/cameras", tags=["cameras"], dependencies=_viewer)
-def list_cameras(service: IncidentService = Depends(get_service)) -> dict:
-    return service.list_cameras()
+async def list_cameras(request: Request) -> dict:
+    return request.app.state.camera_manager.cameras()
 
 
 @router.post("/api/v1/cameras/{camera_id}/frame", response_model=None, tags=["cameras"])
@@ -280,6 +289,7 @@ def ask_copilot(
 ) -> dict:
     return service.ask_copilot(
         question=payload.question,
+        session_id=payload.session_id,
         camera_id=payload.camera_id,
         top_k=payload.top_k,
     )

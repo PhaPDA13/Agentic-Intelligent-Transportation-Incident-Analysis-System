@@ -10,8 +10,10 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import Settings, get_settings
 from app.core.evidence import EvidenceError
-from app.db.incident_store import IncidentConflict
+from app.db.incident_store import IncidentConflict, SessionMissing
 
+from .camera_manager import CameraManager
+from .control import router as control_router
 from .routes import router
 from .services import IncidentService
 
@@ -27,6 +29,7 @@ def create_app(
         try:
             yield
         finally:
+            await app.state.camera_manager.close()
             if service is None:
                 app.state.incident_service.close()
 
@@ -41,7 +44,13 @@ def create_app(
     async def event_conflict(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
+    @app.exception_handler(SessionMissing)
+    async def session_missing(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
     app.state.incident_service = service or IncidentService(cfg)
+    app.state.camera_manager = CameraManager(app.state.incident_service)
+    app.include_router(control_router)
     app.include_router(router)
     return app
 

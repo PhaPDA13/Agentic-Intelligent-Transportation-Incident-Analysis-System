@@ -7,7 +7,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import cv2
 import numpy as np
@@ -61,6 +61,9 @@ class TriggerConfig:
     keyframe_stride: int = 1
     jpeg_quality: int = 85
     cooldown_seconds: float = 20.0
+    check_stops: bool = True
+    check_congestion: bool = True
+    check_collisions: bool = True
 
 
 @dataclass
@@ -120,6 +123,7 @@ class AnomalyTrigger:
         calibrated: bool = False,
     ) -> None:
         self.config = config or TriggerConfig()
+        self.image_sink: Callable[[str, str, bytes], str] | None = None
         self.camera_id = camera_id
         self.keyframe_dir = Path(keyframe_dir) if keyframe_dir is not None else None
         self.calibrated = calibrated
@@ -154,6 +158,8 @@ class AnomalyTrigger:
         return buf.tobytes()
 
     def _save_jpeg(self, target_dir: Path, label: str, bf: _BufferedFrame) -> str:
+        if self.image_sink is not None:
+            return self.image_sink(self.camera_id, target_dir.name, bf.jpeg_bytes)
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / f"{label}_f{bf.frame_index:06d}.jpg"
         path.write_bytes(bf.jpeg_bytes)
@@ -230,6 +236,8 @@ class AnomalyTrigger:
         flow: Mapping[int, KinematicState] | None = None,
     ) -> list[AnomalyEvent]:
         """Buffer frame, append post-event keyframes, and evaluate all anomaly rules."""
+        if not (self.config.check_stops or self.config.check_congestion or self.config.check_collisions):
+            return []
         self._current_frame = frame
         self._seen_buffer_count += 1
         current_bf: _BufferedFrame | None = None
@@ -243,9 +251,12 @@ class AnomalyTrigger:
             self._update_pending_captures(current_bf)
 
         emitted: list[AnomalyEvent] = []
-        emitted.extend(self._check_stopped_vehicles(frame_index, timestamp_s, tracks, kinematics))
-        emitted.extend(self._check_congestion(frame_index, timestamp_s, flow if flow is not None else kinematics, density_info))
-        emitted.extend(self._check_potential_collisions(frame_index, timestamp_s, tracks, kinematics))
+        if self.config.check_stops:
+            emitted.extend(self._check_stopped_vehicles(frame_index, timestamp_s, tracks, kinematics))
+        if self.config.check_congestion:
+            emitted.extend(self._check_congestion(frame_index, timestamp_s, flow if flow is not None else kinematics, density_info))
+        if self.config.check_collisions:
+            emitted.extend(self._check_potential_collisions(frame_index, timestamp_s, tracks, kinematics))
         if self.keyframe_dir is None or self.config.post_event_keyframes <= 0:
             self._ready.extend(emitted)
         self._current_frame = None

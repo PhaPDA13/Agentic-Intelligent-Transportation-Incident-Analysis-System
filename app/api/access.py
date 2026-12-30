@@ -18,7 +18,7 @@ def _same_origin(conn: HTTPConnection) -> bool:
 
 def _local(conn: HTTPConnection) -> bool:
     settings = conn.app.state.incident_service.settings
-    if settings.viewer_token or settings.camera_tokens or not conn.client:
+    if settings.operator_token or settings.viewer_token or settings.camera_tokens or not conn.client:
         return False
     try:
         host = urlsplit("//" + conn.headers.get("host", "")).hostname
@@ -31,15 +31,14 @@ def _matches(received: str, expected: str) -> bool:
     return bool(expected) and secrets.compare_digest(received.encode(), expected.encode())
 
 
-def viewer_allowed(conn: HTTPConnection) -> bool:
+def _authorized(conn: HTTPConnection, *, operator: bool = False) -> bool:
     if not _same_origin(conn):
         return False
     if _local(conn):
         return True
-    token = conn.app.state.incident_service.settings.viewer_token
-    if not token:
-        return False
-    if conn.scope["type"] == "websocket" and _matches(
+    cfg = conn.app.state.incident_service.settings
+    token = cfg.operator_token if operator else cfg.viewer_token
+    if not operator and conn.scope["type"] == "websocket" and _matches(
         conn.cookies.get("traffic_ws", ""), conn.app.state.ws_ticket
     ):
         return True
@@ -49,8 +48,23 @@ def viewer_allowed(conn: HTTPConnection) -> bool:
             user, _, value = base64.b64decode(value, validate=True).decode().partition(":")
         except ValueError:
             return False
-        return user == "viewer" and _matches(value, token)
+        return user == ("operator" if operator else "viewer") and _matches(value, token)
     return scheme.lower() == "bearer" and _matches(value, token)
+
+
+def operator_allowed(conn: HTTPConnection) -> bool:
+    return _authorized(conn, operator=True)
+
+
+def viewer_allowed(conn: HTTPConnection) -> bool:
+    return operator_allowed(conn) or _authorized(conn)
+
+
+async def require_operator(conn: HTTPConnection) -> None:
+    if not operator_allowed(conn) or conn.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Operator authorization required.")
+    if conn.scope.get("method") != "GET" and conn.headers.get("x-traffic-control") != "1":
+        raise HTTPException(403, "Missing X-Traffic-Control header.")
 
 
 async def require_viewer(conn: HTTPConnection) -> None:
@@ -59,6 +73,8 @@ async def require_viewer(conn: HTTPConnection) -> None:
 
 
 def require_camera(conn: HTTPConnection, camera_id: str) -> None:
+    if camera_id in conn.app.state.camera_manager.profiles:
+        raise HTTPException(409, "Camera is managed by the server.")
     if _same_origin(conn):
         if _local(conn):
             return

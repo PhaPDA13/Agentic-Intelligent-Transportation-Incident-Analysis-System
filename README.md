@@ -35,7 +35,28 @@ $env:VLM_PROVIDER = "mock"
 .\.venv\Scripts\python.exe -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --workers 1
 ~~~
 
-Mở [dashboard](http://127.0.0.1:8000/dashboard) hoặc [tài liệu API](http://127.0.0.1:8000/docs). Chạy lệnh sau trong cửa sổ thứ hai.
+Mở [dashboard](http://127.0.0.1:8000/dashboard) để quản lý camera. Khi nâng cấp từ bản cũ, hãy khởi động lại FastAPI để đăng ký các API mới và tạo hai bảng `camera_profiles`, `monitoring_sessions` trong cơ sở dữ liệu hiện tại. Các sự kiện cũ được giữ nguyên.
+
+1. Bấm **Thêm camera**. Chọn MP4 từ `VIDEOS_DIR` (mặc định `data/videos`), tải MP4 mới tối đa 512 MiB, chọn webcam 0–9 trên máy chạy API hoặc chọn luồng RTSP/IP đã đăng ký. Bấm **Xem trước**. Video tải lên được lưu với tên riêng ngay sau khi kiểm tra, kể cả khi bạn hủy cấu hình sau đó.
+2. Đặt tên và mã duy nhất. Nhập vĩ độ và kinh độ nếu muốn hiển thị camera trên bản đồ. Mặc định các vị trí hiển thị trên lưới tọa độ cục bộ. Khi bật **Hiện đường phố**, trình duyệt gửi yêu cầu ảnh bản đồ của khu vực đang xem đến [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/).
+3. Chọn các chức năng nhận diện. Để theo dõi một vùng, bấm 3–32 điểm theo thứ tự quanh biên, tránh đường tự cắt. Để ước tính km/h, chọn **Hiệu chỉnh tốc độ**, đánh dấu bốn góc của một hình chữ nhật trên mặt đường lần lượt từ trên trái, trên phải, dưới phải đến dưới trái. Nhập chiều rộng và chiều dài đo được theo mét. Không hiệu chỉnh thì tốc độ tính bằng px/s. Đổi nguồn sẽ xóa vùng và hiệu chỉnh trong bản nháp.
+4. Kiểm tra cấu hình rồi chọn **Chỉ lưu** hoặc **Lưu và bắt đầu**. YOLO cần `models/best.pt`. Tắt nhận diện để chỉ phát video. VLM mặc định tắt cho camera quản lý trên dashboard. Khi bật, ảnh sự kiện sẽ được phân tích theo `VLM_PROVIDER` trên máy chủ. Chỉ bật VLM khi được phép chia sẻ ảnh với dịch vụ đó.
+
+Mỗi camera chạy trong một tiến trình riêng. `CAMERA_LIMIT` mặc định là 4 camera hoạt động đồng thời, tính cả camera tạm dừng. Cân nhắc giảm giới hạn trên máy ít bộ nhớ. Khi mất kết nối, nguồn trực tiếp thử lại với thời gian chờ tăng dần tới 30 giây. Nút **Lịch sử** lọc theo camera và phiên đang xem. Để đổi tên, nguồn hay gỡ cấu hình, dừng camera rồi chọn **Chỉnh sửa**. Gỡ cấu hình giữ nguyên ảnh, video và sự kiện. Sau khi khởi động lại API, camera đã lưu ở trạng thái dừng cho đến khi bạn bấm **Bắt đầu**.
+
+**Phiên mới** áp dụng cho tất cả camera và tính từ lần lưu sự kiện mới tiếp theo. Các sự kiện đang phân tích được tính theo thời điểm lưu lần đầu. Dùng bộ chọn phiên để xem lại phiên cũ hoặc **Tất cả lịch sử**. Nhật ký, thống kê và tra cứu sự kiện của Copilot dùng cùng phiên. Truyền `session_id` vào API danh sách, thống kê hoặc Copilot để lọc tương tự. Bỏ trường này để tra cứu toàn bộ lịch sử.
+
+Đăng ký luồng mạng bằng cách đặt các tên nguồn trong `.env` trên máy chủ, sau đó khởi động lại FastAPI. Ví dụ dưới đây dùng tên máy minh họa.
+
+~~~dotenv
+CAMERA_STREAMS={"cong_bac":"rtsp://camera-a:554/live","cong_nam":"http://camera-b/mjpeg"}
+~~~
+
+Chỉ khai báo địa chỉ tin cậy. Trình duyệt chọn theo tên. Địa chỉ thật được giữ trên máy chủ. Tên luồng gồm tối đa 64 ký tự chữ cái ASCII, chữ số, gạch ngang và gạch dưới.
+
+### Chạy camera độc lập bằng CLI
+
+Để dùng tiến trình gửi từ bên ngoài, mở cửa sổ thứ hai và chọn mã chưa được quản lý trên dashboard. Nguồn này có thể xem, lọc và phóng to trên dashboard. Dùng tiến trình CLI để điều khiển nó. Xem thêm [tài liệu API](http://127.0.0.1:8000/docs).
 
 ~~~powershell
 .\.venv\Scripts\python.exe scripts/run_full_pipeline.py --source data/videos/demo.mp4 --camera-id cam_01 --api-url http://127.0.0.1:8000 --realtime --no-save-video --out runs/cv_engine/cam_01
@@ -51,8 +72,9 @@ Dùng `--homography configs/cameras/cam_01.yaml` sau khi hiệu chỉnh đúng c
 
 ### Quyền truy cập và hình ảnh
 
-- Để trống `VIEWER_TOKEN` và `CAMERA_TOKENS` chỉ cho phép truy cập dữ liệu từ máy cục bộ qua localhost hoặc 127.0.0.1. Khi đặt một trong hai, các chức năng bảo vệ cần thông tin đăng nhập kể cả trên máy cục bộ. `/` và `/health` chỉ trả thông tin chung.
-- Khi triển khai qua mạng, dùng HTTPS và WSS, đặt `VIEWER_TOKEN` cùng `CAMERA_TOKENS` ở máy chủ như [cấu hình mẫu](.env.example). Mỗi camera cần một mã bí mật riêng. Dashboard dùng HTTP Basic với tên `viewer` và mật khẩu là `VIEWER_TOKEN`. API đọc và Copilot cũng chấp nhận Bearer token của người xem.
+- Để trống `OPERATOR_TOKEN`, `VIEWER_TOKEN` và `CAMERA_TOKENS` để chỉ cho phép truy cập và điều khiển từ máy cục bộ qua localhost hoặc 127.0.0.1. Khi đặt bất kỳ mã nào, các chức năng bảo vệ cần thông tin đăng nhập kể cả trên máy cục bộ. `/` và `/health` chỉ trả thông tin chung.
+- Người điều hành đăng nhập bằng tên `operator` và mật khẩu `OPERATOR_TOKEN`. Tài khoản `viewer` chỉ có quyền xem và hỏi Copilot. Dùng các mã bí mật khác nhau. Các yêu cầu thay đổi dữ liệu tại `/api/v1/control` cần xác thực người điều hành và tiêu đề `X-Traffic-Control: 1`.
+- Khi triển khai qua mạng, dùng HTTPS và WSS, đặt `OPERATOR_TOKEN`, `VIEWER_TOKEN` cùng `CAMERA_TOKENS` ở máy chủ như [cấu hình mẫu](.env.example). Mỗi camera cần một mã bí mật riêng. Dashboard dùng HTTP Basic với tên `viewer` và mật khẩu là `VIEWER_TOKEN`. API đọc và Copilot cũng chấp nhận Bearer token của người xem.
 - Máy gửi độc lập chỉ cần `CAMERA_TOKEN` tương ứng với `--camera-id`. Khi chạy chung máy, script có thể lấy token từ `CAMERA_TOKENS`. Dùng mã bí mật riêng cho người xem và từng camera. Script yêu cầu HTTPS khi gửi token ra ngoài localhost. Không đưa thông tin đăng nhập vào URL. ID camera trên CLI gồm 1–80 chữ cái ASCII, chữ số, dấu gạch ngang hoặc gạch dưới.
 - Script live tự tải ảnh JPEG qua `POST /api/v1/cameras/{camera_id}/evidence/{event_id}`. Client tự viết cần gửi các giá trị `path` mà máy chủ trả về theo thứ tự thời gian trong `keyframe_paths` của yêu cầu phân tích. API chỉ nhận mã ảnh đúng camera và sự kiện. Mỗi ảnh tối đa 5 MiB, mỗi sự kiện tối đa 10 ảnh và 12 MiB, mỗi lô tối đa 20 sự kiện và 24 MiB ảnh. Để xem ảnh, gửi cả `event_id` và `path` đến `GET /api/v1/keyframes`.
 - Chế độ live gửi sự kiện sau khi thu đủ ảnh hoặc khi video kết thúc. Kiểm tra dung lượng thư mục `runs/` vì máy chủ giữ ảnh tại `runs/evidence/` và máy gửi cũng giữ bản ghi CV. Cần chính sách lưu giữ phù hợp trước khi chạy liên tục.

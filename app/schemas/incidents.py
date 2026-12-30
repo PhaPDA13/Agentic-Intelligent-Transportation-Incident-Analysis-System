@@ -69,6 +69,7 @@ class IncidentStatsOut(BaseModel):
 
 
 class CopilotAskIn(BaseModel):
+    session_id: int | None = Field(default=None, ge=1)
     question: str = Field(..., min_length=1)
     camera_id: str | None = None
     top_k: int = Field(default=3, ge=1, le=10)

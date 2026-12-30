@@ -38,6 +38,8 @@ class PipelineConfig:
     detect_only: bool = False
     max_frames: int | None = None
     trigger: TriggerConfig = field(default_factory=TriggerConfig)
+    calibration: HomographyTransformer | None = None
+    monitoring_roi: list[tuple[float, float]] | None = None
 
 
 def _color_for_class(class_name: str) -> tuple[int, int, int]:
@@ -134,7 +136,8 @@ class CVPipeline:
         self.output_dir = Path(config.output_dir)
         self.keyframe_dir = self.output_dir / "keyframes"
 
-        self.homography = (
+        self.roi = np.asarray(config.monitoring_roi, dtype=np.float32) if config.monitoring_roi else None
+        self.homography = config.calibration or (
             HomographyTransformer.from_yaml(config.homography_config)
             if config.homography_config is not None
             else None
@@ -174,6 +177,8 @@ class CVPipeline:
             detections = self.detector.detect(frame)
             return detections, {}, {"count": len(detections)}, []
         tracks = self.detector.detect_and_track(frame)
+        if self.roi is not None:
+            tracks = [obj for obj in tracks if cv2.pointPolygonTest(self.roi, obj.bottom_center, False) >= 0]
         track_points = {obj.track_id: obj.bottom_center for obj in tracks}
         kinematics = self.speed_estimator.update(track_points, timestamp_s)
         density_info = self.speed_estimator.frame_density(track_points)

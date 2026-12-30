@@ -23,7 +23,7 @@ class IncidentConflict(ValueError):
 
 
 def _legacy_scene(summary: str, scene: dict) -> dict | None:
-    if scene.get("probable_cause") == "vlm_unavailable":
+    if scene.get("probable_cause") in ("vlm_unavailable", "cv_only"):
         return None  # This summary is camera metadata, not a model response.
     if not summary.lstrip().startswith("{") or scene.get("incident_type") not in (None, "unknown"):
         return None
@@ -48,6 +48,24 @@ def _utc_now_iso() -> str:
 
 
 class Base(DeclarativeBase):
+    pass
+
+
+class CameraConfigModel(Base):
+    __tablename__ = "camera_profiles"
+    camera_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
+class MonitoringSession(Base):
+    __tablename__ = "monitoring_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    after_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[str] = mapped_column(String(64), default=_utc_now_iso)
+
+
+class SessionMissing(ValueError):
     pass
 
 
@@ -225,6 +243,60 @@ class IncidentStore:
             kind = case({i: d["incident_type"] for i, d in recovered}, value=row.id, else_=kind)
         return level, kind
 
+    def camera_profiles(self) -> list[dict]:
+        with self._lock, self._session_factory() as session:
+            return list(session.scalars(select(CameraConfigModel.config).order_by(CameraConfigModel.camera_id)))
+
+    def save_camera(self, config: dict, *, create: bool) -> None:
+        with self._lock, self._session_factory() as session:
+            key = config["camera_id"]
+            row = session.get(CameraConfigModel, key)
+            if create and row:
+                raise IncidentConflict("Mã camera đã tồn tại.")
+            if not create and row is None:
+                raise IncidentConflict("Không tìm thấy camera cần chỉnh sửa.")
+            session.merge(CameraConfigModel(camera_id=key, config=config))
+            session.commit()
+
+    def remove_camera(self, key: str) -> None:
+        """Forget only the profile. Incidents, source files and evidence remain available."""
+        with self._lock, self._session_factory() as session:
+            row = session.get(CameraConfigModel, key)
+            if row:
+                session.delete(row)
+                session.commit()
+
+    def monitoring_sessions(self) -> list[dict]:
+        with self._lock, self._session_factory() as db:
+            return [
+                {"id": s.id, "name": s.name, "created_at": s.created_at}
+                for s in db.scalars(select(MonitoringSession).order_by(MonitoringSession.id.desc()))
+            ]
+
+    def start_session(self, name: str) -> dict:
+        # Use insertion boundaries, so identical timestamps and back-to-back empty sessions work.
+        with self._lock, self._session_factory() as db:
+            last = db.scalar(select(func.max(IncidentModel.id))) or 0
+            row = MonitoringSession(name=name, after_id=last)
+            db.add(row)
+            db.commit()
+            return {"id": row.id, "name": row.name, "created_at": row.created_at}
+
+    @staticmethod
+    def _session_bounds(db: Session, session_id: int | None) -> list:
+        if session_id is None:
+            return []
+        row = db.get(MonitoringSession, session_id)
+        if row is None:
+            raise SessionMissing("Phiên giám sát không tồn tại.")
+        end = db.scalar(select(MonitoringSession.after_id).where(
+            MonitoringSession.id > session_id
+        ).order_by(MonitoringSession.id).limit(1))
+        bounds = [IncidentModel.id > row.after_id]
+        if end is not None:
+            bounds.append(IncidentModel.id <= end)
+        return bounds
+
     def list_incidents(
         self,
         camera_id: str | None = None,
@@ -235,6 +307,7 @@ class IncidentStore:
         incident_types: list[str] | None = None,
         search: str | None = None,
         since: str | None = None,
+        session_id: int | None = None,
     ) -> tuple[int, list[dict[str, Any]]]:
         row = IncidentModel
         conditions = []
@@ -245,6 +318,7 @@ class IncidentStore:
         if since:
             conditions.append(row.created_at >= since)
         with self._lock, self._session_factory() as session:
+            conditions.extend(self._session_bounds(session, session_id))
             if severity_level is not None or incident_types or search:
                 level, kind = self._classification(session)
                 if severity_level is not None:
@@ -260,12 +334,14 @@ class IncidentStore:
             query = select(row).where(*conditions).order_by(row.id.desc()).limit(limit).offset(offset)
             return int(total or 0), [item.to_dict() for item in session.scalars(query)]
 
-    def stats(self, camera_id: str | None = None) -> dict[str, Any]:
+    def stats(self, camera_id: str | None = None, session_id: int | None = None) -> dict[str, Any]:
         with self._lock, self._session_factory() as session:
             level, kind = self._classification(session)
             projection = select(
                 level.label("level"), kind.label("kind"), IncidentModel.camera_id
             )
+            for condition in self._session_bounds(session, session_id):
+                projection = projection.where(condition)
             if camera_id:
                 projection = projection.where(IncidentModel.camera_id == camera_id)
             p = projection.subquery().c

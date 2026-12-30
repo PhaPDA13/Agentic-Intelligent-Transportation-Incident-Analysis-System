@@ -132,7 +132,7 @@ def severity_router_node(state: AgentState) -> dict[str, Any]:
     priority_blocked = scene.get("priority_vehicle_blocked") is True
     lane_blocked = scene.get("lane_blocked") is True
 
-    if scene.get("probable_cause") == "vlm_unavailable":
+    if scene.get("probable_cause") in ("vlm_unavailable", "cv_only"):
         level = 3 if anomaly_type == "potential_collision" else 2
         label, action = ("high" if level == 3 else "medium"), "dispatch_report"
         reason = "Chưa xác minh bằng VLM. Cần kiểm tra lại cảnh báo từ camera."
