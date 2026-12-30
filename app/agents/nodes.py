@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal
 
 from app.db.qdrant_store import LawRetriever
 
 from .providers import ProviderError, VLMProvider
+from .scene import parse_json_object as parse_json_object, validate_scene
 from .state import AgentState
 
 SCENE_SYSTEM_PROMPT = (
@@ -18,48 +18,6 @@ SCENE_SYSTEM_PROMPT = (
     "lưu ý loại trừ cảnh báo giả do che khuất góc nhìn camera. "
     "Chỉ trả về MỘT JSON object hợp lệ (không kèm giải thích ngoài JSON)."
 )
-
-_JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
-
-
-def parse_json_object(text: str) -> dict[str, Any]:
-    """Extract a JSON object from raw text or fenced markdown, with a safe prose fallback."""
-    stripped = text.strip()
-    try:
-        parsed = json.loads(stripped)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    match = _JSON_BLOCK_RE.search(stripped)
-    if match:
-        try:
-            parsed = json.loads(match.group(1))
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-
-    start, end = stripped.find("{"), stripped.rfind("}")
-    if start != -1 and end > start:
-        try:
-            parsed = json.loads(stripped[start : end + 1])
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-
-    return {
-        "incident_type": "unknown",
-        "summary": stripped,
-        "probable_cause": "unparsed_vlm_output",
-        "false_positive_risk": "medium",
-        "priority_vehicle_blocked": False,
-        "lane_blocked": False,
-        "weather_or_visibility": "unknown",
-        "recommended_keywords": [],
-    }
 
 
 def _build_scene_prompt(state: AgentState) -> str:
@@ -95,24 +53,26 @@ def make_scene_analyst_node(provider: VLMProvider) -> Callable[[AgentState], dic
     def scene_analyst(state: AgentState) -> dict[str, Any]:
         errors = list(state.get("errors", []))
         event = state.get("event", {})
-        image_paths = list(state.get("keyframe_paths") or event.get("keyframe_paths") or [])
+        image_paths = state.get("evidence_images")
+        if image_paths is None:
+            image_paths = list(state.get("keyframe_paths") or event.get("keyframe_paths") or [])
         prompt = _build_scene_prompt(state)
 
         try:
             response = provider.analyze_scene(prompt=prompt, image_paths=image_paths, system_prompt=SCENE_SYSTEM_PROMPT)
-            analysis = parse_json_object(response.text)
+            analysis = validate_scene(response.text, response.provider)
             used = f"{response.provider}:{response.model}"
             if response.fallback_reason:
                 errors.append(f"vlm_fallback: {response.fallback_reason}")
         except ProviderError as exc:
             errors.append(f"scene_analyst_error: {exc}")
             analysis = {
-                "incident_type": state.get("anomaly_type", event.get("anomaly_type", "unknown")),
+                "incident_type": "unknown",
                 "summary": event.get("summary") or "Không gọi được VLM; tạm giữ đánh giá từ CV Engine.",
                 "probable_cause": "vlm_unavailable",
                 "false_positive_risk": "medium",
                 "priority_vehicle_blocked": False,
-                "lane_blocked": state.get("anomaly_type") in ("potential_collision", "stopped_vehicle"),
+                "lane_blocked": None,
                 "weather_or_visibility": "unknown",
                 "recommended_keywords": [str(state.get("anomaly_type", event.get("anomaly_type", "")))],
             }
@@ -134,14 +94,16 @@ def make_law_retriever_node(retriever: LawRetriever, top_k: int = 3) -> Callable
         errors = list(state.get("errors", []))
         scene = state.get("scene_analysis", {})
         anomaly_type = str(state.get("anomaly_type") or state.get("event", {}).get("anomaly_type") or "")
-        keywords = scene.get("recommended_keywords") or []
+        keywords = scene.get("recommended_keywords")
+        if not isinstance(keywords, list):
+            keywords = []
         parts = [
             anomaly_type,
             str(scene.get("incident_type", "")),
             str(scene.get("summary", "")),
             " ".join(str(k) for k in keywords if k),
         ]
-        if scene.get("priority_vehicle_blocked"):
+        if scene.get("priority_vehicle_blocked") is True:
             parts.append("xe ưu tiên cứu thương cản trở priority_vehicle")
         query = " ".join(p for p in parts if p.strip()).strip() or "quy trình xử lý sự cố giao thông"
 
@@ -149,7 +111,7 @@ def make_law_retriever_node(retriever: LawRetriever, top_k: int = 3) -> Callable
             docs = retriever.search(query, top_k=top_k)
             retrieved = [doc.to_dict() for doc in docs]
         except Exception as exc:
-            errors.append(f"law_retriever_error: {exc}")
+            errors.append(f"law_retriever_error: {type(exc).__name__}")
             retrieved = []
 
         return {
@@ -167,22 +129,28 @@ def severity_router_node(state: AgentState) -> dict[str, Any]:
     anomaly_type = str(state.get("anomaly_type") or state.get("event", {}).get("anomaly_type") or "").casefold()
     incident_type = str(scene.get("incident_type", "")).casefold()
     fp_risk = str(scene.get("false_positive_risk", "medium")).casefold()
-    priority_blocked = bool(scene.get("priority_vehicle_blocked", False))
-    lane_blocked = bool(scene.get("lane_blocked", False))
+    priority_blocked = scene.get("priority_vehicle_blocked") is True
+    lane_blocked = scene.get("lane_blocked") is True
 
-    if priority_blocked or incident_type == "priority_vehicle_blocked":
+    if scene.get("probable_cause") == "vlm_unavailable":
+        level = 3 if anomaly_type == "potential_collision" else 2
+        label, action = ("high" if level == 3 else "medium"), "dispatch_report"
+        reason = "Chưa xác minh bằng VLM. Cần kiểm tra lại cảnh báo từ camera."
+    elif priority_blocked or incident_type == "priority_vehicle_blocked":
         level, label, action = 3, "high", "dispatch_report"
         reason = "Xe ưu tiên bị cản trở — kích hoạt cảnh báo khẩn cấp."
     elif incident_type == "false_positive" or (fp_risk == "high" and not lane_blocked):
         level, label, action = 1, "low", "log_only"
         reason = "Nguy cơ cảnh báo giả cao hoặc không cản trở giao thông — chỉ ghi log."
-    elif incident_type == "collision" or (anomaly_type == "potential_collision" and fp_risk != "high"):
+    elif incident_type == "collision" or (
+        incident_type in ("", "unknown", "potential_collision") and anomaly_type == "potential_collision" and fp_risk != "high"
+    ):
         level, label, action = 3, "high", "dispatch_report"
         reason = "Phát hiện nguy cơ va chạm/tai nạn giao thông — kích hoạt cảnh báo khẩn cấp."
     elif incident_type == "flooding":
         level, label, action = 2, "medium", "dispatch_report"
         reason = "Phát hiện ngập nước/thời tiết bất lợi — cần cảnh báo và theo dõi điều tiết."
-    elif anomaly_type == "congestion" or incident_type == "congestion":
+    elif incident_type == "congestion" or (incident_type in ("", "unknown") and anomaly_type == "congestion"):
         level, label, action = 2, "medium", "dispatch_report"
         reason = "Ùn tắc cục bộ — đề xuất điều chỉnh chu kỳ đèn tín hiệu và phân luồng."
     elif anomaly_type == "stopped_vehicle" or incident_type == "stopped_vehicle":
@@ -230,7 +198,7 @@ def log_low_risk_node(state: AgentState) -> dict[str, Any]:
 
 def _recommended_dispatch(level: int, anomaly_type: str, scene: dict[str, Any]) -> list[str]:
     actions: list[str] = []
-    if scene.get("priority_vehicle_blocked"):
+    if scene.get("priority_vehicle_blocked") is True or scene.get("incident_type") == "priority_vehicle_blocked":
         actions.extend([
             "Ưu tiên mở pha đèn xanh cho hướng xe ưu tiên.",
             "Điều phối CSGT giải tỏa điểm nghẽn ngay lập tức.",
@@ -241,7 +209,9 @@ def _recommended_dispatch(level: int, anomaly_type: str, scene: dict[str, Any]) 
             "Sẵn sàng kích hoạt cấp cứu 115 nếu xác nhận có thương vong qua hình ảnh.",
             "Lưu trữ toàn bộ chuỗi keyframes làm bằng chứng và trích xuất biển số (OCR).",
         ])
-    elif anomaly_type == "congestion":
+    elif scene.get("incident_type") == "flooding":
+        actions.append("Xác minh tình trạng ngập và thông báo đơn vị phụ trách thoát nước.")
+    elif scene.get("incident_type") == "congestion" or (anomaly_type == "congestion" and scene.get("incident_type") in ("unknown", None)):
         actions.extend([
             "Đề xuất kéo dài pha xanh theo hướng lưu lượng ùn ứ.",
             "Hiển thị cảnh báo ùn tắc và hướng dẫn phân luồng từ xa.",

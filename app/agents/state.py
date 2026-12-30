@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
+from app.core.evidence import EvidenceImage
+
 
 class AgentState(TypedDict, total=False):
     # Input payload emitted by app.cv_engine (AnomalyEvent.to_dict())
@@ -16,6 +18,7 @@ class AgentState(TypedDict, total=False):
     involved_track_ids: list[int]
     metrics: dict[str, Any]
     keyframe_paths: list[str]
+    evidence_images: list[EvidenceImage]
 
     # Node 1: Scene Analyst (VLM)
     scene_analysis: dict[str, Any]

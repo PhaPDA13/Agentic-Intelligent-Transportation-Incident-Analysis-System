@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -27,14 +29,36 @@ def load_dotenv_file(path: str | Path = ".env") -> None:
 class Settings:
     api_title: str = "Agentic Traffic Incident Analysis API"
     api_version: str = "0.1.0"
-    database_url: str = "sqlite:///data/incidents.db"
+    database_url: str = field(default="sqlite:///data/incidents.db", repr=False)
     vlm_provider: str = "auto"
-    qdrant_url: str | None = None
-    qdrant_api_key: str | None = None
+    qdrant_url: str | None = field(default=None, repr=False)
+    qdrant_api_key: str | None = field(default=None, repr=False)
     qdrant_local_path: str = "data/qdrant_db"
     qdrant_collection: str = "traffic_laws"
     knowledge_base_dir: str = "data/knowledge_base"
     rag_top_k: int = 3
+    viewer_token: str = field(default="", repr=False)
+    camera_tokens: dict[str, str] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        tokens = list(self.camera_tokens.values())
+        if self.viewer_token in tokens or len(set(tokens)) != len(tokens):
+            raise ValueError("Use a distinct token for the viewer and each camera.")
+
+
+def _camera_tokens(raw: str) -> dict[str, str]:
+    from .evidence import ID_PATTERN
+
+    try:
+        tokens = json.loads(raw or "{}")
+    except ValueError as exc:
+        raise ValueError("CAMERA_TOKENS must be a JSON object.") from exc
+    if not isinstance(tokens, dict) or any(
+        not re.fullmatch(ID_PATTERN, key) or not isinstance(value, str) or not re.fullmatch(r"[!-~]+", value)
+        for key, value in tokens.items()
+    ):
+        raise ValueError("CAMERA_TOKENS must map camera IDs to printable ASCII tokens without spaces.")
+    return tokens
 
 
 def get_settings(env_file: str | Path = ".env") -> Settings:
@@ -55,4 +79,6 @@ def get_settings(env_file: str | Path = ".env") -> Settings:
         qdrant_collection=os.getenv("QDRANT_COLLECTION", "traffic_laws").strip() or "traffic_laws",
         knowledge_base_dir=os.getenv("KNOWLEDGE_BASE_DIR", "data/knowledge_base").strip() or "data/knowledge_base",
         rag_top_k=top_k,
+        viewer_token=os.getenv("VIEWER_TOKEN", "").strip(),
+        camera_tokens=_camera_tokens(os.getenv("CAMERA_TOKENS", "").strip()),
     )

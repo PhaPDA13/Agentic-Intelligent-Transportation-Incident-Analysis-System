@@ -9,6 +9,61 @@
 
 ---
 
+## Chạy thử trên Windows
+
+Bản hiện tại nhận **tệp video hoặc thư mục ảnh**. YOLO và ByteTrack phát hiện các dấu hiệu bất thường. LangGraph kết hợp mô hình thị giác với tài liệu Markdown trong Qdrant. FastAPI lưu sự kiện vào SQLite theo mặc định và phục vụ dashboard qua WebSocket và MJPEG. Các mục về RTSP, OCR, Text-to-SQL, Redis, PostGIS và Docker Compose bên dưới là hướng phát triển.
+
+### Cài đặt
+
+Mở PowerShell tại thư mục gốc của repo. Nếu đã có môi trường Python cho dự án, có thể bỏ qua dòng tạo môi trường.
+
+~~~powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+.\.venv\Scripts\python.exe -m pytest -q
+~~~
+
+Để chạy CV, đặt trọng số YOLO đã huấn luyện tại `models/best.pt` và video tại `data/videos/demo.mp4` hoặc chỉ định `--model` và `--source`. Hai tệp này được bỏ qua trong Git. Có thể tạo `best.pt` bằng [notebook VN2V-Weather](notebooks/train_yolo11_vn2v.ipynb) sau khi được cấp quyền truy cập bộ dữ liệu. Bộ kiểm thử dùng ảnh và video tạm, không cần GPU hoặc trọng số.
+
+### Chạy dashboard và camera
+
+Trong cửa sổ thứ nhất, chạy máy chủ với VLM giả lập. Mọi khung hình trực tiếp và kết nối WebSocket dùng chung bộ nhớ của **một worker**. Có thể chạy nhiều tiến trình camera với các ID và thư mục đầu ra khác nhau cùng trỏ về máy chủ này.
+
+~~~powershell
+$env:VLM_PROVIDER = "mock"
+.\.venv\Scripts\python.exe -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --workers 1
+~~~
+
+Mở [dashboard](http://127.0.0.1:8000/dashboard) hoặc [tài liệu API](http://127.0.0.1:8000/docs). Chạy lệnh sau trong cửa sổ thứ hai.
+
+~~~powershell
+.\.venv\Scripts\python.exe scripts/run_full_pipeline.py --source data/videos/demo.mp4 --camera-id cam_01 --api-url http://127.0.0.1:8000 --realtime --no-save-video --out runs/cv_engine/cam_01
+~~~
+
+Để chạy theo lô mà không khởi động API, dùng lệnh sau.
+
+~~~powershell
+.\.venv\Scripts\python.exe scripts/run_full_pipeline.py --source data/videos/demo.mp4 --provider mock --out runs/cv_engine/demo
+~~~
+
+Dùng `--homography configs/cameras/cam_01.yaml` sau khi hiệu chỉnh đúng camera bằng [công cụ chọn bốn điểm](scripts/calibrate_homography.py). Nếu chưa hiệu chỉnh, tốc độ hiển thị bằng px/s. Số xe, tốc độ trung bình và cảnh báo ùn tắc dùng chung vùng quan tâm (ROI). `fps` trong bản tóm tắt là tốc độ của nguồn video. Video có thể không tạo sự kiện nếu không vượt các ngưỡng.
+
+### Quyền truy cập và hình ảnh
+
+- Để trống `VIEWER_TOKEN` và `CAMERA_TOKENS` chỉ cho phép truy cập dữ liệu từ máy cục bộ qua localhost hoặc 127.0.0.1. Khi đặt một trong hai, các chức năng bảo vệ cần thông tin đăng nhập kể cả trên máy cục bộ. `/` và `/health` chỉ trả thông tin chung.
+- Khi triển khai qua mạng, dùng HTTPS và WSS, đặt `VIEWER_TOKEN` cùng `CAMERA_TOKENS` ở máy chủ như [cấu hình mẫu](.env.example). Mỗi camera cần một mã bí mật riêng. Dashboard dùng HTTP Basic với tên `viewer` và mật khẩu là `VIEWER_TOKEN`. API đọc và Copilot cũng chấp nhận Bearer token của người xem.
+- Máy gửi độc lập chỉ cần `CAMERA_TOKEN` tương ứng với `--camera-id`. Khi chạy chung máy, script có thể lấy token từ `CAMERA_TOKENS`. Dùng mã bí mật riêng cho người xem và từng camera. Script yêu cầu HTTPS khi gửi token ra ngoài localhost. Không đưa thông tin đăng nhập vào URL. ID camera trên CLI gồm 1–80 chữ cái ASCII, chữ số, dấu gạch ngang hoặc gạch dưới.
+- Script live tự tải ảnh JPEG qua `POST /api/v1/cameras/{camera_id}/evidence/{event_id}`. Client tự viết cần gửi các giá trị `path` mà máy chủ trả về theo thứ tự thời gian trong `keyframe_paths` của yêu cầu phân tích. API chỉ nhận mã ảnh đúng camera và sự kiện. Mỗi ảnh tối đa 5 MiB, mỗi sự kiện tối đa 10 ảnh và 12 MiB, mỗi lô tối đa 20 sự kiện và 24 MiB ảnh. Để xem ảnh, gửi cả `event_id` và `path` đến `GET /api/v1/keyframes`.
+- Chế độ live gửi sự kiện sau khi thu đủ ảnh hoặc khi video kết thúc. Kiểm tra dung lượng thư mục `runs/` vì máy chủ giữ ảnh tại `runs/evidence/` và máy gửi cũng giữ bản ghi CV. Cần chính sách lưu giữ phù hợp trước khi chạy liên tục.
+
+### Mô hình, dữ liệu và thống kê
+
+- Bản `.env.example` dùng `mock` để chạy thử. `auto` có thể gửi ảnh thật đến Gemini khi có khóa, sau đó dùng Qwen nếu gặp lỗi. `qwen` dùng endpoint tương thích OpenAI. Chỉ dùng dịch vụ được phép xử lý ảnh camera. Trong chế độ live, đặt `VLM_PROVIDER` **trên máy chủ** rồi khởi động lại. `--provider` dành cho batch hoặc CLI phân tích. Biến môi trường của tiến trình được ưu tiên hơn `.env`.
+- Để chạy lại phân tích từ tệp cục bộ đáng tin cậy, dùng `.\.venv\Scripts\python.exe -m app.agents.graph --events runs/cv_engine/demo/events.json --provider mock`. Kết quả mặc định nằm ở `runs/agents/results.json`.
+- Qdrant cập nhật tài liệu Markdown khi tra cứu, gồm cả các mục đã xóa. Dùng collection riêng cho từng kho. Nếu một tiến trình khác đang giữ khóa Qdrant cục bộ, tiến trình sau lập chỉ mục trong RAM. Đặt `QDRANT_URL` để dùng chung máy chủ Qdrant. Muốn dùng PostgreSQL, cài thêm `psycopg[binary]` và cấu hình `DATABASE_URL` dạng `postgresql+psycopg://...`.
+- `anomaly_type` là dấu hiệu gốc của CV. `incident_type` là kết luận dùng cho danh sách, biểu đồ và Copilot. Kết quả cũ có JSON trong tóm tắt được chuẩn hóa khi đọc, giữ nguyên dữ liệu gốc. Dashboard tìm kiếm trên máy chủ, phân trang 50 dòng và định kỳ cập nhật cả bản ghi cấp 1. Copilot hỗ trợ từ khóa, nhiều loại sự kiện, mức độ, camera, hôm nay và 7 ngày qua theo thời điểm lưu (UTC+7). Tài liệu truy xuất chỉ dùng để tham khảo.
+
 ## 📖 1. Tổng quan Đề tài (Overview)
 
 Các hệ thống camera giám sát giao thông truyền thống chủ yếu dừng lại ở mức độ nhận diện cơ bản (đếm lưu lượng xe, bắt lỗi tĩnh như vượt đèn đỏ hoặc lấn làn) nhưng thiếu khả năng **hiểu ngữ cảnh (contextual understanding)**. Khi xảy ra các tình huống phức tạp như va chạm nhẹ gây ùn tắc cục bộ, xe chết máy giữa giao lộ, ngập nước hay cản trở xe ưu tiên, hệ thống cũ không thể tự động phân tích nguyên nhân gốc rễ để đưa ra phương án xử lý kịp thời.
@@ -28,7 +83,7 @@ Các hệ thống camera giám sát giao thông truyền thống chủ yếu d�
 
 ---
 
-## 🏗️ 3. Kiến trúc Hệ thống (System Architecture)
+## 🏗️ 3. Kiến trúc mục tiêu
 
 ```text
 +-----------------------------------------------------------------------------------+
@@ -90,14 +145,14 @@ Xây dựng đồ thị trạng thái `StateGraph` với các Node chuyên biệ
 
 ---
 
-## 🛠️ 4. Công nghệ Sử dụng (Tech Stack)
+## 🛠️ 4. Công nghệ hiện tại và dự kiến
 
 | Phân hệ | Công nghệ / Thư viện | Mục đích sử dụng |
 | :--- | :--- | :--- |
 | **Computer Vision** | `YOLOv11`, `ByteTrack`, `OpenCV`, `Supervision` | Phát hiện phương tiện, theo dõi quỹ đạo, tính toán vận tốc & mật độ. |
 | **OCR (Mở rộng)** | `PaddleOCR` | Nhận diện biển số xe từ vùng ảnh phương tiện liên quan đến sự cố. |
 | **Agent Framework** | `LangGraph`, `LangChain` | Điều phối luồng suy luận đa bước, rẽ nhánh điều kiện và quản lý bộ nhớ. |
-| **LLM & VLM** | `Qwen2.5-VL` (Local) / `Gemini 2.5 Flash` | Đọc hiểu diễn biến chuỗi khung hình sự cố và sinh báo cáo tự động. |
+| **LLM & VLM** | `Qwen2.5-VL` (Local) / `Gemini (cấu hình qua GEMINI_MODEL)` | Đọc hiểu diễn biến chuỗi khung hình sự cố và sinh báo cáo tự động. |
 | **Vector & Relational DB** | `Qdrant`, `PostgreSQL` (`PostGIS`) | Lưu trữ vector luật giao thông (RAG) và dữ liệu không gian sự cố. |
 | **Backend & Queue** | `FastAPI`, `WebSockets`, `Redis` | Xây dựng API bất đồng bộ, hàng đợi xử lý sự kiện và đẩy cảnh báo real-time. |
 | **Deployment** | `Docker`, `Docker Compose` | Đóng gói toàn bộ dịch vụ để dễ dàng triển khai và kiểm thử. |
@@ -118,24 +173,27 @@ agentic-traffic-system/
 │   ├── agents/                 # Module LangGraph & LangChain
 │   │   ├── state.py            # Định nghĩa AgentState
 │   │   ├── nodes.py            # Các node: VLM Analyst, RAG Retriever, Reporter
-│   │   ├── tools.py            # Công cụ truy vấn SQL, Vector DB, OCR
+│   │   ├── providers.py        # Gemini, Qwen, mô hình giả lập
+│   │   ├── scene.py            # Kiểm tra dữ liệu hiện trường
 │   │   └── graph.py            # Xây dựng và biên dịch StateGraph
-│   ├── db/                     # Kết nối PostgreSQL và Qdrant Vector DB
+│   ├── db/                     # SQLAlchemy và Qdrant
 │   └── schemas/                # Pydantic models cho Request/Response
 ├── data/
 │   ├── videos/                 # Video mẫu kiểm thử (giao lộ, sự cố)
 │   └── knowledge_base/         # Tài liệu Luật Giao thông Đường bộ (PDF/Markdown)
 ├── notebooks/                  # Jupyter Notebooks thử nghiệm Homography & Fine-tune YOLO
-├── docker-compose.yml          # Khởi chạy Qdrant, PostgreSQL, Redis, FastAPI
+├── scripts/                    # Pipeline và hiệu chỉnh camera
+├── configs/cameras/            # Cấu hình homography
+├── tests/                      # Kiểm thử ngoại tuyến
 ├── requirements.txt            # Danh sách thư viện Python
 └── README.md                   # Tài liệu tổng quan dự án
 ```
 
 ---
 
-## 📊 6. Bộ Dữ liệu & Đánh giá (Datasets & Evaluation Metrics)
+## 📊 6. Kế hoạch dữ liệu và đánh giá
 
-### Bộ dữ liệu sử dụng:
+### Bộ dữ liệu dự kiến mở rộng ngoài VN2V-Weather
 1. **Dữ liệu Huấn luyện & Kiểm thử CV:** Kết hợp tập dữ liệu mở **UA-DETRAC**, **VisDrone** và tập dữ liệu video giao thông thực tế tại Việt Nam (tập trung vào giao thông hỗn hợp xe máy - ô tô).
 2. **Dữ liệu Tri thức (RAG Knowledge Base):** Luật Trật tự, an toàn giao thông đường bộ và các Nghị định quy định xử phạt vi phạm hành chính trong lĩnh vực giao thông đường bộ.
 

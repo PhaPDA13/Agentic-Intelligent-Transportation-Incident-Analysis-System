@@ -1,4 +1,6 @@
 /.venv/
+/.pytest_cache/
+/datasets/
 **/__pycache__/
 *.py[cod]
 /.env
@@ -9,5 +11,6 @@
 /data/videos/
 /data/qdrant_db/
 /data/*.db
+/data/*.db-*
 /runs/
 *.pt

@@ -25,7 +25,7 @@ class DetectorProtocol(Protocol):
 
 @dataclass
 class PipelineConfig:
-    model_path: str | Path = "runs/VN2V-Weather/laptop-yolo11n/weights/best.pt"
+    model_path: str | Path = "models/best.pt"
     camera_id: str = "cam_01"
     conf: float = 0.25
     iou: float = 0.7
@@ -87,7 +87,9 @@ def draw_annotations(
         hud = f"Vehicles: {count} | Mode: detect-only"
     else:
         display_unit = next(iter(kinematics.values())).speed_unit if kinematics else speed_unit
-        avg_speed = (sum(s.speed for s in kinematics.values()) / len(kinematics)) if kinematics else 0.0
+        avg_speed = (density_info or {}).get("avg_speed")
+        if avg_speed is None:
+            avg_speed = sum(s.speed for s in kinematics.values()) / len(kinematics) if kinematics else 0.0
         hud = f"Vehicles: {count} | Avg speed: {avg_speed:.1f} {display_unit}"
     cv2.rectangle(canvas, (10, 10), (420, 40), (20, 20, 20), -1)
     cv2.putText(canvas, hud, (18, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 1, cv2.LINE_AA)
@@ -175,6 +177,11 @@ class CVPipeline:
         track_points = {obj.track_id: obj.bottom_center for obj in tracks}
         kinematics = self.speed_estimator.update(track_points, timestamp_s)
         density_info = self.speed_estimator.frame_density(track_points)
+        flow = {
+            tid: state for tid, state in kinematics.items()
+            if self.homography is None or self.homography.contains_pixel(track_points[tid])
+        }
+        density_info["avg_speed"] = sum(s.speed for s in flow.values()) / len(flow) if flow else 0.0
         snapshots = [obj.to_snapshot() for obj in tracks]
         events = self.trigger.evaluate(
             frame=frame,
@@ -183,6 +190,7 @@ class CVPipeline:
             tracks=snapshots,
             kinematics=kinematics,
             density_info=density_info,
+            flow=flow,
         )
         return tracks, kinematics, density_info, events
 
@@ -274,13 +282,13 @@ class CVPipeline:
                 if not self.config.detect_only:
                     unique_ids.update(obj.track_id for obj in tracks if obj.track_id >= 0)
                 events.extend(frame_events)
-                if on_event is not None:
-                    for ev in frame_events:
+                for ev in self.trigger.take_completed():
+                    if on_event is not None:
                         on_event(ev)
                 if on_status is not None and (timestamp_s - last_status_ts) >= max(0.2, status_interval_s):
                     last_status_ts = timestamp_s
                     count = int(density_info["count"]) if "count" in density_info else len(tracks)
-                    avg_speed = (sum(s.speed for s in kinematics.values()) / len(kinematics)) if kinematics else 0.0
+                    avg_speed = float(density_info.get("avg_speed", 0.0))
                     status_code, status_label = classify_traffic_status(
                         vehicle_count=count,
                         avg_speed=avg_speed,
@@ -326,6 +334,9 @@ class CVPipeline:
             cap.release()
             if writer is not None:
                 writer.release()
+            if on_event is not None:
+                for ev in self.trigger.take_completed(flush=True):
+                    on_event(ev)
 
         extra = {"fps": fps}
         if annotated_path is not None:
@@ -370,6 +381,7 @@ class CVPipeline:
             if not self.config.detect_only:
                 unique_ids.update(obj.track_id for obj in tracks if obj.track_id >= 0)
             events.extend(frame_events)
+            self.trigger.take_completed()
             if annotated_dir is not None:
                 annotated = draw_annotations(
                     frame,
@@ -395,8 +407,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         type=str,
-        default="runs/VN2V-Weather/laptop-yolo11n/weights/best.pt",
-        help="Path to YOLO weights (default: laptop-yolo11n best.pt).",
+        default=PipelineConfig.model_path,
+        help="Path to YOLO weights (default: models/best.pt).",
     )
     parser.add_argument("--camera-id", type=str, default="cam_01")
     parser.add_argument("--homography", type=Path, default=None, help="Optional YAML homography config.")

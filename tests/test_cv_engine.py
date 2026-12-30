@@ -279,3 +279,50 @@ def test_classify_traffic_status_and_video_callbacks(tmp_path: Path) -> None:
     assert statuses_seen[0]["status"] == "clear"
     assert statuses_seen[0]["total_frames"] == 4
     assert len(frames_seen) == 4
+
+@pytest.mark.parametrize(("count", "expected"), [(10, 8), (7, 6), (6, 5)])
+def test_live_callback_serializes_complete_evidence(tmp_path: Path, count: int, expected: int) -> None:
+    video = tmp_path / "test.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 1, (320, 180))
+    for _ in range(count):
+        writer.write(_dummy_frame())
+    writer.release()
+    car = TrackedObject(1, 1, "car", 0.9, (10, 20, 40, 60))
+    pipe = CVPipeline(
+        PipelineConfig(output_dir=tmp_path, save_annotated=False, trigger=TriggerConfig(stopped_seconds=5)),
+        detector=_MockDetector([[car]] * count),
+    )
+    sent = []
+    pipe.process_video(video, on_event=lambda ev: sent.append(ev.to_dict()))
+    assert len(sent) == 1
+    assert len(sent[0]["keyframe_paths"]) == expected
+    assert sent == json.loads((tmp_path / "events.json").read_text(encoding="utf-8"))
+
+
+def test_roi_count_speed_and_congestion_share_track_ids(tmp_path: Path) -> None:
+    points = [[0, 0], [100, 0], [100, 100], [0, 100]]
+    config = tmp_path / "roi.yaml"
+    config.write_text(json.dumps({
+        "src_points": points, "roi_polygon_px": points,
+        "dst_points": [[0, 0], [10, 0], [10, 10], [0, 10]],
+    }))
+    sequence = [
+        [
+            TrackedObject(1, 1, "car", 0.9, (10, 0, 30, 20)),
+            TrackedObject(2, 1, "car", 0.9, (50, 0, 70, 20)),
+            TrackedObject(3, 1, "car", 0.9, (120 + i*120, 0, 140 + i*120, 20)),
+        ] for i in range(4)
+    ]
+    pipe = CVPipeline(PipelineConfig(
+        output_dir=tmp_path, homography_config=config,
+        trigger=TriggerConfig(congestion_min_vehicles=2, congestion_seconds=2),
+    ), detector=_MockDetector(sequence))
+    events = []
+    for i in range(4):
+        _, _, density, triggered = pipe.process_frame(_dummy_frame(), i, float(i))
+        assert density["count"] == 2
+        assert density["avg_speed"] == 0.0
+        events.extend(triggered)
+    assert len(events) == 1
+    assert events[0].involved_track_ids == [1, 2]
+    assert events[0].metrics["avg_speed"] == 0

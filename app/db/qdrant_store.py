@@ -7,8 +7,10 @@ import math
 import re
 import unicodedata
 import uuid
+import warnings
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from threading import RLock
 from typing import Any, Callable, Protocol, Sequence
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
@@ -149,6 +151,22 @@ def load_knowledge_base_chunks(kb_dir: str | Path) -> list[KnowledgeChunk]:
     return chunks
 
 
+def _in_use(directory: Path) -> bool:
+    """Probe the embedded client's lock before it opens any SQLite files on Windows."""
+    import portalocker
+
+    path = directory / ".lock"
+    if not path.is_file():
+        return False
+    with path.open("r+") as stream:
+        try:
+            portalocker.lock(stream, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        except portalocker.exceptions.LockException:
+            return True
+        portalocker.unlock(stream)
+    return False
+
+
 class QdrantLawStore:
     """Manages indexing and semantic/vector search against Qdrant."""
 
@@ -171,6 +189,9 @@ class QdrantLawStore:
                 "Install it with: pip install qdrant-client"
             ) from exc
 
+        self._lock = RLock()
+        self._directory: Path | None = None
+        self._chunks: list[KnowledgeChunk] | None = None
         self._Distance = Distance
         self._VectorParams = VectorParams
         self.collection_name = collection_name
@@ -189,13 +210,29 @@ class QdrantLawStore:
         elif local_path is not None and str(local_path) != ":memory:":
             target = Path(local_path)
             target.mkdir(parents=True, exist_ok=True)
-            self.client = QdrantClient(path=str(target))
-            self.location = str(target.as_posix())
+            busy = _in_use(target)
+            if not busy:
+                try:
+                    self.client = QdrantClient(path=str(target), force_disable_check_same_thread=True)
+                    self.location = target.as_posix()
+                except RuntimeError as exc:
+                    # Another process can acquire the lock between our probe and initialization.
+                    if "already accessed" not in str(exc):
+                        raise
+                    busy = True
+            if busy:
+                warnings.warn("Local Qdrant in use. Indexing Markdown in memory for this process.", RuntimeWarning)
+                self.client = QdrantClient(location=":memory:")
+                self.location = ":memory:"
         else:
             self.client = QdrantClient(location=":memory:")
             self.location = ":memory:"
 
-        self.ensure_collection()
+        try:
+            self.ensure_collection()
+        except Exception:
+            self.client.close()
+            raise
 
     def ensure_collection(self) -> None:
         existing = {col.name for col in self.client.get_collections().collections}
@@ -224,16 +261,58 @@ class QdrantLawStore:
             )
             for chunk in chunks
         ]
-        self.client.upsert(collection_name=self.collection_name, points=points)
+        with self._lock:
+            self.client.upsert(collection_name=self.collection_name, points=points)
         return len(points)
 
     def index_directory(self, kb_dir: str | Path) -> int:
-        return self.index_chunks(load_knowledge_base_chunks(kb_dir))
+        """Synchronize only points created by this Markdown indexer, including removals."""
+        with self._lock:
+            self._directory = Path(kb_dir)
+            chunks = load_knowledge_base_chunks(self._directory)
+            if self._chunks == chunks:
+                return len(chunks)
+            existing = {}
+            offset = None
+            while True:
+                points, offset = self.client.scroll(
+                    collection_name=self.collection_name, offset=offset, limit=128,
+                    with_payload=True, with_vectors=False,
+                )
+                for point in points:
+                    payload = point.payload or {}
+                    identity = f"{payload.get('source')}::{payload.get('section')}"
+                    if str(point.id) == str(uuid.uuid5(_UUID_NAMESPACE, identity)):
+                        existing[str(point.id)] = payload
+                if offset is None:
+                    break
+            changed = [
+                chunk for chunk in chunks
+                if any(existing.get(chunk.chunk_id, {}).get(k) != getattr(chunk, k)
+                       for k in ("source", "title", "category", "section", "text"))
+            ]
+            self.index_chunks(changed)
+            stale = existing.keys() - {chunk.chunk_id for chunk in chunks}
+            if stale:
+                self.client.delete(collection_name=self.collection_name, points_selector=list(stale), wait=True)
+            self._chunks = chunks
+            return len(chunks)
+
+    def close(self) -> None:
+        with self._lock:
+            self.client.close()
 
     def count(self) -> int:
-        return int(self.client.count(collection_name=self.collection_name, exact=True).count)
+        with self._lock:
+            return int(self.client.count(collection_name=self.collection_name, exact=True).count)
 
     def search(self, query: str, top_k: int = 3) -> list[RetrievedDocument]:
+        with self._lock:
+            if self._directory is not None:
+                self.index_directory(self._directory)
+            return self._search(query, top_k)
+
+    def _search(self, query: str, top_k: int) -> list[RetrievedDocument]:
         vector = self._embed_fn(query)
         if hasattr(self.client, "query_points"):
             response = self.client.query_points(

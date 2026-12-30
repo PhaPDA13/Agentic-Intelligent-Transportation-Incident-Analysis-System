@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import secrets
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from app.core.config import Settings, get_settings
+from app.core.evidence import EvidenceError
+from app.db.incident_store import IncidentConflict
 
 from .routes import router
 from .services import IncidentService
@@ -14,8 +20,27 @@ def create_app(
     settings: Settings | None = None,
     service: IncidentService | None = None,
 ) -> FastAPI:
-    cfg = settings or get_settings()
-    app = FastAPI(title=cfg.api_title, version=cfg.api_version)
+    cfg = settings or (service.settings if service else get_settings())
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            if service is None:
+                app.state.incident_service.close()
+
+    app = FastAPI(title=cfg.api_title, version=cfg.api_version, lifespan=lifespan)
+    app.state.ws_ticket = secrets.token_urlsafe(32)
+
+    @app.exception_handler(EvidenceError)
+    async def evidence_error(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(IncidentConflict)
+    async def event_conflict(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     app.state.incident_service = service or IncidentService(cfg)
     app.include_router(router)
     return app

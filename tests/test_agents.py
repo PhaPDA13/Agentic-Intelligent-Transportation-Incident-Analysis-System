@@ -91,10 +91,17 @@ def test_parse_json_object_variants() -> None:
     assert prose["incident_type"] == "unknown"
     assert "Không có JSON" in prose["summary"]
 
+    # Literal unescaped newline inside a string (seen in real Gemini output)
+    with_newline = '{\n  "incident_type": "false_positive",\n  "summary": "Báo nhầm",\n  "recommended_keywords": ["lỗi chồng hình\n giao thông"]\n}'
+    parsed_nl = parse_json_object(with_newline)
+    assert parsed_nl["incident_type"] == "false_positive"
+    assert parsed_nl["summary"] == "Báo nhầm"
+
 
 def test_gemini_provider_payload_and_fallback_to_qwen_on_429(tmp_path: Path) -> None:
     img = tmp_path / "frame.jpg"
-    img.write_bytes(b"\xff\xd8\xff\xd9")
+    from PIL import Image
+    Image.new("RGB", (8, 8)).save(img)
 
     gemini_called = {"count": 0}
     qwen_called = {"count": 0}

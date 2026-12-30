@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 import time
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from threading import RLock
+from typing import Any, Callable
 
 from app.agents.graph import build_incident_graph, event_to_initial_state
 from app.agents.providers import VLMProvider, build_vlm_provider_from_env
 from app.core.config import Settings
+from app.core.evidence import MAX_EVIDENCE_BYTES, EvidenceError, load_uploads
 from app.db.incident_store import IncidentStore
-from app.db.qdrant_store import LawRetriever, QdrantLawStore, normalize_text
+from app.db.qdrant_store import LawRetriever, QdrantLawStore, RetrievedDocument, normalize_text
 
 from .ws import AlertBroadcaster
 
 _TYPE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "priority_vehicle_blocked": ("xe uu tien", "xe cuu thuong", "xe cuu hoa", "priority vehicle", "ambulance"),
+    "false_positive": ("canh bao gia", "bao nham", "false positive"),
+    "flooding": ("ngap lut", "ngap nuoc", "ngap duong", "flooding"),
+    "traffic_signal_wrong_way": ("vuot den do", "nguoc chieu"),
     "potential_collision": ("va cham", "tai nan", "collision", "accident", "tong xe"),
     "congestion": ("un tac", "tac duong", "ket xe", "congestion", "jam", "dong xe"),
     "stopped_vehicle": ("dung do", "xe dung", "chet may", "hong may", "stopped", "vat can"),
@@ -22,26 +31,41 @@ _TYPE_KEYWORDS: dict[str, tuple[str, ...]] = {
 _SEVERITY_KEYWORDS: dict[int, tuple[str, ...]] = {
     3: ("nghiem trong", "khan cap", "cap 3", "high", "critical"),
     2: ("trung binh", "cap 2", "medium"),
-    1: ("nhe", "canh bao gia", "cap 1", "low"),
+    1: ("muc nhe", "cap 1", "low"),
 }
 
 
+def _matches(norm: str, keywords: tuple[str, ...]) -> bool:
+    return any(f" {kw} " in f" {norm} " for kw in keywords)
+
+
+def _words(question: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", normalize_text(question)))
+
+
+def _question_filters(question: str) -> tuple[list[str], int | None]:
+    norm = _words(question)
+    types = [kind for kind, keywords in _TYPE_KEYWORDS.items() if _matches(norm, keywords)]
+    level = next((lvl for lvl, keywords in _SEVERITY_KEYWORDS.items() if _matches(norm, keywords)), None)
+    if level is None and re.search(r"\bnhẹ\b", question.casefold()):
+        level = 1
+    return types, level
+
+
 def infer_filters_from_question(question: str) -> tuple[str | None, int | None]:
-    """Extract simple anomaly_type and severity_level filters from a Vietnamese/English query."""
-    norm = normalize_text(question)
-    anomaly_type: str | None = None
-    for candidate, keywords in _TYPE_KEYWORDS.items():
-        if any(kw in norm for kw in keywords):
-            anomaly_type = candidate
-            break
+    """Compatibility helper for callers expecting a single category."""
+    types, level = _question_filters(question)
+    return (types[0] if types else None), level
 
-    severity_level: int | None = None
-    for level, keywords in _SEVERITY_KEYWORDS.items():
-        if any(kw in norm for kw in keywords):
-            severity_level = level
-            break
 
-    return anomaly_type, severity_level
+class _LazyLawRetriever:
+    """Let the graph's retrieval node handle startup failures as well as search failures."""
+
+    def __init__(self, get_store: Callable[[], LawRetriever]) -> None:
+        self.get_store = get_store
+
+    def search(self, query: str, top_k: int = 3) -> list[RetrievedDocument]:
+        return self.get_store().search(query, top_k=top_k)
 
 
 class IncidentService:
@@ -61,54 +85,78 @@ class IncidentService:
         self._law_retriever = law_retriever
         self._vlm_provider = vlm_provider
         self._compiled_graph = None
+        self._init_lock = RLock()
+        self._slots = asyncio.Semaphore(2)
+        self._owns_retriever = law_retriever is None
         self.latest_traffic_status: dict[str, dict[str, Any]] = {}
         self.latest_frames: dict[str, bytes] = {}
         self.latest_frame_seq: dict[str, int] = {}
         self.latest_frame_ts: dict[str, float] = {}
 
-    @property
-    def qdrant_location(self) -> str:
-        if self._law_retriever is not None:
-            return str(getattr(self._law_retriever, "location", "custom"))
-        return self.settings.qdrant_url or self.settings.qdrant_local_path
+    def close(self) -> None:
+        if self._owns_retriever and isinstance(self._law_retriever, QdrantLawStore):
+            self._law_retriever.close()
+        self.incident_store.engine.dispose()
 
     def _get_retriever(self) -> LawRetriever:
-        if self._law_retriever is None:
-            store = QdrantLawStore(
-                collection_name=self.settings.qdrant_collection,
-                url=self.settings.qdrant_url,
-                api_key=self.settings.qdrant_api_key,
-                local_path=None if self.settings.qdrant_url else self.settings.qdrant_local_path,
-            )
-            if store.count() == 0:
-                store.index_directory(self.settings.knowledge_base_dir)
-            self._law_retriever = store
-        return self._law_retriever
+        with self._init_lock:
+            if self._law_retriever is None:
+                store = QdrantLawStore(
+                    collection_name=self.settings.qdrant_collection,
+                    url=self.settings.qdrant_url,
+                    api_key=self.settings.qdrant_api_key,
+                    local_path=None if self.settings.qdrant_url else self.settings.qdrant_local_path,
+                )
+                try:
+                    store.index_directory(self.settings.knowledge_base_dir)
+                except Exception:
+                    store.close()
+                    raise
+                self._law_retriever = store
+            return self._law_retriever
 
     def _get_graph(self):
-        if self._compiled_graph is None:
-            provider = self._vlm_provider or build_vlm_provider_from_env(self.settings.vlm_provider)
-            retriever = self._get_retriever()
-            self._compiled_graph = build_incident_graph(
-                vlm_provider=provider,
-                retriever=retriever,
-                top_k=self.settings.rag_top_k,
-            )
-        return self._compiled_graph
+        with self._init_lock:
+            if self._compiled_graph is None:
+                provider = self._vlm_provider or build_vlm_provider_from_env(self.settings.vlm_provider)
+                self._compiled_graph = build_incident_graph(
+                    vlm_provider=provider,
+                    retriever=_LazyLawRetriever(self._get_retriever),
+                    top_k=self.settings.rag_top_k,
+                )
+            return self._compiled_graph
+
+    @staticmethod
+    def _prepare(events: list[dict[str, Any]]) -> list[dict]:
+        # Validate the entire batch before invoking a provider or inserting any records.
+        states = []
+        total = 0
+        for event in events:
+            images = load_uploads(event)
+            total += sum(len(image.data) for image in images)
+            if total > MAX_EVIDENCE_BYTES * 2:
+                raise EvidenceError("Batch evidence exceeds 24 MiB.", 413)
+            state = event_to_initial_state(event)
+            state["evidence_images"] = images
+            states.append(state)
+        return states
+
+    def _analyze(self, state: dict) -> dict[str, Any]:
+        result = dict(self._get_graph().invoke(state))
+        return self.incident_store.save_workflow_result(result)
 
     async def analyze_event(self, event: dict[str, Any]) -> dict[str, Any]:
-        """Run one CV event through LangGraph, save to DB, and broadcast Level 2/3 alerts."""
-        graph = self._get_graph()
-        result = dict(graph.invoke(event_to_initial_state(event)))
-        record = self.incident_store.save_workflow_result(result)
-        if record["severity_level"] >= 2:
-            await self.broadcaster.broadcast({"type": "incident_alert", "data": record})
-        return record
+        return (await self.analyze_batch([event]))[0]
 
     async def analyze_batch(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        records: list[dict[str, Any]] = []
-        for event in events:
-            records.append(await self.analyze_event(event))
+        records = []
+        async with self._slots:
+            states = await asyncio.to_thread(self._prepare, events)
+            for state in states:
+                record = await asyncio.to_thread(self._analyze, state)
+                if record["severity_level"] >= 2:
+                    await self.broadcaster.broadcast({"type": "incident_alert", "data": record})
+                records.append(record)
         return records
 
     async def publish_traffic_status(self, status: dict[str, Any]) -> dict[str, Any]:
@@ -167,6 +215,8 @@ class IncidentService:
         anomaly_type: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        incident_types: list[str] | None = None,
+        search: str | None = None,
     ) -> dict[str, Any]:
         total, items = self.incident_store.list_incidents(
             camera_id=camera_id,
@@ -174,6 +224,8 @@ class IncidentService:
             anomaly_type=anomaly_type,
             limit=limit,
             offset=offset,
+            incident_types=incident_types,
+            search=search,
         )
         return {"total": total, "items": items}
 
@@ -184,46 +236,141 @@ class IncidentService:
         return self.incident_store.stats(camera_id=camera_id)
 
     def ask_copilot(self, question: str, camera_id: str | None = None, top_k: int = 3) -> dict[str, Any]:
-        """MVP Traffic Copilot combining structured incident DB queries with Qdrant law RAG."""
-        anomaly_type, severity_level = infer_filters_from_question(question)
-        total, matching = self.incident_store.list_incidents(
-            camera_id=camera_id,
-            severity_level=severity_level,
-            anomaly_type=anomaly_type,
-            limit=5,
-            offset=0,
-        )
-        retriever = self._get_retriever()
-        docs = retriever.search(question, top_k=top_k)
+        """Traffic Copilot combining structured incident DB queries with Qdrant law RAG."""
+        types, severity_level = _question_filters(question)
+        norm = _words(question)
+        cam = re.search(r"\bcam(?:era)?[_-][a-z0-9_-]+\b", question, flags=re.IGNORECASE)
+        if camera_id is None and cam:
+            camera_id = cam.group()
+        protocol = _matches(norm, ("quy dinh", "quy trinh", "xu ly", "muc phat", "luat", "phan cap"))
+        general = _matches(norm, (
+            "su co", "su kien", "canh bao", "giao thong", "thong ke", "tinh hinh",
+            "bao cao", "phan cap", "incident", "incidents", "alerts",
+        ))
+        if not (types or severity_level or general or cam):
+            return {
+                "question": question,
+                "answer": "Mình có thể tra cứu sự cố giao thông và quy trình xử lý. "
+                          "Bạn có thể hỏi “Hôm nay có bao nhiêu vụ ùn tắc?”",
+                "matched_count": 0,
+                "matching_incidents": [],
+                "legal_references": [],
+            }
+        since = None
+        period = ""
+        now = datetime.now(timezone(timedelta(hours=7)))
+        if "hom nay" in norm:
+            since = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            period = "hôm nay"
+        elif "tuan qua" in norm or "7 ngay qua" in norm:
+            since = now - timedelta(days=7)
+            period = "7 ngày qua"
+        categories = {
+            "priority_vehicle_blocked": "priority_vehicle",
+            "flooding": "weather_flooding",
+            "false_positive": "severity_protocol",
+        }
+        priorities = [categories.get(t, t) for t in types]
+        if protocol and not priorities:
+            priorities = ["severity_protocol"]
+        docs = []
+        retrieval_failed = False
+        if priorities:
+            try:
+                hits = self._get_retriever().search(" ".join([question, *priorities]), top_k=max(32, top_k))
+                docs = [doc for doc in hits if doc.category in priorities][:top_k]
+            except Exception:
+                retrieval_failed = True
+        effective_types = list(types)
+        if "potential_collision" in types:
+            effective_types.append("collision")
+        total, matching = 0, []
+        if not protocol:
+            total, matching = self.incident_store.list_incidents(
+                camera_id=camera_id,
+                severity_level=severity_level,
+                incident_types=effective_types,
+                since=since.astimezone(timezone.utc).isoformat() if since else None,
+                limit=5,
+            )
         legal_refs = [
             {"section": d.section, "source": d.source, "score": round(float(d.score), 4)}
             for d in docs
         ]
 
-        filter_desc = []
-        if camera_id:
-            filter_desc.append(f"camera={camera_id}")
-        if anomaly_type:
-            filter_desc.append(f"loại={anomaly_type}")
-        if severity_level is not None:
-            filter_desc.append(f"cấp={severity_level}")
-        scope = f" ({', '.join(filter_desc)})" if filter_desc else ""
+        type_vn = {
+            "priority_vehicle_blocked": "cản trở xe ưu tiên",
+            "false_positive": "cảnh báo giả",
+            "flooding": "ngập nước",
+            "traffic_signal_wrong_way": "vi phạm tín hiệu hoặc đi ngược chiều",
+            "potential_collision": "va chạm",
+            "congestion": "ùn tắc giao thông",
+            "stopped_vehicle": "xe dừng đỗ bất thường",
+        }
+        sev_vn = {
+            3: "nghiêm trọng",
+            2: "trung bình",
+            1: "nhẹ",
+        }
+        label_vn = {
+            "high": "Cần xử lý ngay",
+            "medium": "Cần theo dõi",
+            "low": "An toàn / Báo nhầm",
+        }
 
-        lines = [f"Tìm thấy {total} sự cố khớp truy vấn{scope}."]
-        if matching:
-            lines.append("Các sự cố gần nhất:")
-            for item in matching[:3]:
-                lines.append(
-                    f"- {item['event_id']} [{item['severity_label']}] tại {item['camera_id']}: {item['summary']}"
-                )
-        if legal_refs:
-            lines.append(
-                f"Tài liệu luật/quy trình liên quan nhất: {legal_refs[0]['section']} ({legal_refs[0]['source']})."
-            )
+        def _clean_section(text: str) -> str:
+            return re.sub(r"\s*\([a-z0-9_]+\)\s*$", "", str(text or ""), flags=re.IGNORECASE).strip()
+
+        subject = " hoặc ".join(type_vn[t] for t in types) or "sự kiện"
+        scope_parts = [period] if period else []
+        if severity_level is not None:
+            scope_parts.append(f"mức {sev_vn.get(severity_level, severity_level)}")
+        if camera_id:
+            scope_parts.append(f"tại camera {camera_id}")
+        scope_text = f" ({', '.join(scope_parts)})" if scope_parts else ""
+
+        if protocol:
+            guidance = []
+            for doc in docs:
+                for line in doc.text.splitlines():
+                    if doc.category == "severity_protocol" and line.startswith("- **Cấp "):
+                        if severity_level is None or line.startswith(f"- **Cấp {severity_level} "):
+                            guidance.append(line[2:].replace("**", ""))
+                        continue
+                    if line.startswith(("- **Quy trình ứng phó", "- **Nguyên tắc an toàn", "- **Lưu ý xác minh")):
+                        guidance.append(line.split("**", 2)[-1].strip())
+                        break
+            if retrieval_failed:
+                answer = "Tạm thời không thể truy cập kho tài liệu. Vui lòng thử lại sau."
+            else:
+                answer = "\n".join(guidance) or "Chưa tìm thấy hướng dẫn cụ thể trong kho tài liệu."
+        elif total == 0:
+            answer = f"Hiện chưa ghi nhận {subject} nào phù hợp câu hỏi của bạn{scope_text}."
+        else:
+            lines = [f"Hệ thống ghi nhận {total} trường hợp liên quan đến {subject}{scope_text}."]
+            if matching:
+                lines.append("Xem nhanh các sự kiện gần nhất ở thẻ bên dưới:")
+                for item in matching[:2]:
+                    raw_summary = str(item.get("summary") or "").strip()
+                    short = raw_summary if len(raw_summary) <= 140 else raw_summary[:137] + "..."
+                    if short.startswith("{"):
+                        short = "Đã lưu phân tích — bấm vào thẻ để xem chi tiết."
+                    if item["vlm_provider_used"] == "cv_only_fallback":
+                        short = f"Chưa xác minh bằng VLM. {short}"
+                    elif item["vlm_provider_used"].startswith("mock"):
+                        short = f"Phân tích giả lập. {short}"
+                    lines.append(
+                        f"• Camera {item['camera_id']} (giây {float(item.get('timestamp_s') or 0):.1f}, "
+                        f"{label_vn.get(item['severity_label'], item['severity_label'])}): {short}"
+                    )
+            answer = "\n".join(lines)
+
+        if legal_refs and (priorities or protocol):
+            answer += f"\n\nQuy định liên quan nhất: {_clean_section(legal_refs[0]['section'])}."
 
         return {
             "question": question,
-            "answer": "\n".join(lines),
+            "answer": answer,
             "matched_count": total,
             "matching_incidents": matching,
             "legal_references": legal_refs,

@@ -8,7 +8,10 @@ from typing import AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from sqlalchemy.engine import make_url
+from starlette.requests import ClientDisconnect
 
+from app.core.evidence import MAX_IMAGE_BYTES, EvidenceError, check_image, read_image, resolve_image, save_upload
 from app.schemas import (
     AnomalyEventIn,
     CopilotAnswerOut,
@@ -20,16 +23,31 @@ from app.schemas import (
     TrafficStatusIn,
     TrafficStatusListOut,
 )
+from app.schemas.incidents import Identifier
 
+from .access import require_camera, require_viewer, viewer_allowed
 from .services import IncidentService
 
 router = APIRouter()
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_viewer = [Depends(require_viewer)]
 _DASHBOARD_PATH = Path(__file__).resolve().parent / "static" / "dashboard.html"
-_ALLOWED_KEYFRAME_ROOTS = (_PROJECT_ROOT / "data", _PROJECT_ROOT / "runs")
-_ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
-_MAX_UPLOAD_FRAME_BYTES = 5 * 1024 * 1024
+
+
+async def _read_jpeg(request: Request) -> bytes:
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdecimal() and int(content_length) > MAX_IMAGE_BYTES:
+        raise EvidenceError("Frame exceeds 5 MiB.", 413)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_IMAGE_BYTES:
+            raise EvidenceError("Frame exceeds 5 MiB.", 413)
+        body.extend(chunk)
+    if not body:
+        raise EvidenceError("Empty frame payload.", 400)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "image/jpeg":
+        raise EvidenceError("Expected image/jpeg.", 415)
+    return bytes(body)
 
 
 async def mjpeg_frame_generator(
@@ -57,7 +75,7 @@ async def mjpeg_frame_generator(
         await asyncio.sleep(poll_interval_s)
 
 
-def get_service(request: Request) -> IncidentService:
+async def get_service(request: Request) -> IncidentService:
     return request.app.state.incident_service
 
 
@@ -83,25 +101,29 @@ def root(service: IncidentService = Depends(get_service)) -> dict:
     }
 
 
-@router.get("/dashboard", include_in_schema=False)
-def dashboard() -> FileResponse:
+@router.get("/dashboard", include_in_schema=False, dependencies=_viewer)
+def dashboard(request: Request) -> FileResponse:
     if not _DASHBOARD_PATH.is_file():
         raise HTTPException(status_code=404, detail="Dashboard file not found.")
-    return FileResponse(_DASHBOARD_PATH, media_type="text/html")
+    response = FileResponse(_DASHBOARD_PATH, media_type="text/html", headers={"Cache-Control": "no-store"})
+    response.set_cookie(
+        "traffic_ws", request.app.state.ws_ticket, path="/ws", httponly=True, samesite="strict",
+        secure=request.url.scheme == "https",
+    )
+    return response
 
 
-@router.get("/api/v1/keyframes", tags=["incidents"])
-def get_keyframe(path: str = Query(..., min_length=1)) -> FileResponse:
-    """Safely serve a local evidence keyframe image inside data/ or runs/."""
-    candidate = Path(path)
-    resolved = (candidate if candidate.is_absolute() else _PROJECT_ROOT / candidate).resolve()
-    if resolved.suffix.casefold() not in _ALLOWED_IMAGE_SUFFIXES:
-        raise HTTPException(status_code=403, detail="Only image files (.jpg/.jpeg/.png/.webp) are allowed.")
-    if not any(resolved.is_relative_to(root.resolve()) for root in _ALLOWED_KEYFRAME_ROOTS):
-        raise HTTPException(status_code=403, detail="Keyframe path outside allowed directories.")
-    if not resolved.is_file():
-        raise HTTPException(status_code=404, detail="Keyframe image not found.")
-    return FileResponse(resolved)
+@router.get("/api/v1/keyframes", tags=["incidents"], dependencies=_viewer)
+def get_keyframe(
+    path: str = Query(..., min_length=1),
+    event_id: str | None = None,
+    service: IncidentService = Depends(get_service),
+) -> Response:
+    record = service.get_incident(event_id) if event_id else None
+    if not record or path not in record["keyframe_paths"]:
+        raise HTTPException(403, "Image not associated with this incident.")
+    image = read_image(resolve_image(path, registered=True))
+    return Response(image.data, media_type=image.mime, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/health", response_model=HealthOut, tags=["system"])
@@ -109,33 +131,42 @@ def health(service: IncidentService = Depends(get_service)) -> HealthOut:
     return HealthOut(
         status="ok",
         version=service.settings.api_version,
-        database_url=service.settings.database_url,
-        qdrant_location=service.qdrant_location,
+        database_backend=make_url(service.settings.database_url).get_backend_name(),
+        qdrant_mode="server" if service.settings.qdrant_url else "local",
         vlm_provider_mode=service.settings.vlm_provider,
     )
 
 
 @router.post("/api/v1/incidents/analyze", response_model=IncidentRecordOut, tags=["incidents"])
 async def analyze_incident(
+    request: Request,
     payload: AnomalyEventIn,
     service: IncidentService = Depends(get_service),
 ) -> dict:
+    require_camera(request, payload.camera_id)
     return await service.analyze_event(payload.model_dump())
 
 
 @router.post("/api/v1/incidents/analyze-batch", response_model=list[IncidentRecordOut], tags=["incidents"])
 async def analyze_incidents_batch(
+    request: Request,
     payload: list[AnomalyEventIn],
     service: IncidentService = Depends(get_service),
 ) -> list[dict]:
+    if not 1 <= len(payload) <= 20:
+        raise HTTPException(422, "Expected between 1 and 20 events.")
+    for item in payload:
+        require_camera(request, item.camera_id)
     return await service.analyze_batch([item.model_dump() for item in payload])
 
 
-@router.get("/api/v1/incidents", response_model=IncidentListOut, tags=["incidents"])
+@router.get("/api/v1/incidents", response_model=IncidentListOut, tags=["incidents"], dependencies=_viewer)
 def list_incidents(
     camera_id: str | None = Query(default=None),
     severity_level: int | None = Query(default=None, ge=1, le=3),
     anomaly_type: str | None = Query(default=None),
+    incident_type: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=300),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     service: IncidentService = Depends(get_service),
@@ -144,12 +175,14 @@ def list_incidents(
         camera_id=camera_id,
         severity_level=severity_level,
         anomaly_type=anomaly_type,
+        incident_types=[incident_type] if incident_type else None,
+        search=search,
         limit=limit,
         offset=offset,
     )
 
 
-@router.get("/api/v1/incidents/stats", response_model=IncidentStatsOut, tags=["incidents"])
+@router.get("/api/v1/incidents/stats", response_model=IncidentStatsOut, tags=["incidents"], dependencies=_viewer)
 def incident_stats(
     camera_id: str | None = Query(default=None),
     service: IncidentService = Depends(get_service),
@@ -157,7 +190,7 @@ def incident_stats(
     return service.get_stats(camera_id=camera_id)
 
 
-@router.get("/api/v1/incidents/{event_id}", response_model=IncidentRecordOut, tags=["incidents"])
+@router.get("/api/v1/incidents/{event_id}", response_model=IncidentRecordOut, tags=["incidents"], dependencies=_viewer)
 def get_incident(
     event_id: str,
     service: IncidentService = Depends(get_service),
@@ -170,38 +203,52 @@ def get_incident(
 
 @router.post("/api/v1/traffic/status", response_model=TrafficStatusIn, tags=["traffic"])
 async def update_traffic_status(
+    request: Request,
     payload: TrafficStatusIn,
     service: IncidentService = Depends(get_service),
 ) -> dict:
+    require_camera(request, payload.camera_id)
     return await service.publish_traffic_status(payload.model_dump())
 
 
-@router.get("/api/v1/traffic/status", response_model=TrafficStatusListOut, tags=["traffic"])
+@router.get("/api/v1/traffic/status", response_model=TrafficStatusListOut, tags=["traffic"], dependencies=_viewer)
 def get_traffic_status(service: IncidentService = Depends(get_service)) -> dict:
     return service.list_traffic_status()
 
 
-@router.get("/api/v1/cameras", tags=["cameras"])
+@router.get("/api/v1/cameras", tags=["cameras"], dependencies=_viewer)
 def list_cameras(service: IncidentService = Depends(get_service)) -> dict:
     return service.list_cameras()
 
 
-@router.post("/api/v1/cameras/{camera_id}/frame", tags=["cameras"])
+@router.post("/api/v1/cameras/{camera_id}/frame", response_model=None, tags=["cameras"])
 async def upload_camera_frame(
-    camera_id: str,
+    camera_id: Identifier,
     request: Request,
     service: IncidentService = Depends(get_service),
-) -> dict:
-    body = await request.body()
-    if not body:
-        raise HTTPException(status_code=400, detail="Empty frame payload.")
-    if len(body) > _MAX_UPLOAD_FRAME_BYTES:
-        raise HTTPException(status_code=413, detail="Frame payload too large (max 5MB).")
+) -> dict | Response:
+    require_camera(request, camera_id)
+    try:
+        body = await _read_jpeg(request)
+    except ClientDisconnect:
+        return Response(status_code=499)
+    await asyncio.to_thread(check_image, body)
     service.update_camera_frame(camera_id, body)
     return {"camera_id": camera_id, "bytes": len(body), "seq": service.get_camera_frame_seq(camera_id)}
 
 
-@router.get("/api/v1/cameras/{camera_id}/snapshot", tags=["cameras"])
+@router.post("/api/v1/cameras/{camera_id}/evidence/{event_id}", response_model=None, tags=["cameras"])
+async def upload_evidence(camera_id: Identifier, event_id: Identifier, request: Request) -> dict | Response:
+    require_camera(request, camera_id)
+    try:
+        body = await _read_jpeg(request)
+    except ClientDisconnect:
+        return Response(status_code=499)
+    handle = await asyncio.to_thread(save_upload, camera_id, event_id, body)
+    return {"path": handle}
+
+
+@router.get("/api/v1/cameras/{camera_id}/snapshot", tags=["cameras"], dependencies=_viewer)
 def get_camera_snapshot(
     camera_id: str,
     service: IncidentService = Depends(get_service),
@@ -212,7 +259,7 @@ def get_camera_snapshot(
     return Response(content=frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
-@router.get("/api/v1/cameras/{camera_id}/stream", tags=["cameras"])
+@router.get("/api/v1/cameras/{camera_id}/stream", tags=["cameras"], dependencies=_viewer)
 async def stream_camera_mjpeg(
     camera_id: str,
     service: IncidentService = Depends(get_service),
@@ -226,7 +273,7 @@ async def stream_camera_mjpeg(
     )
 
 
-@router.post("/api/v1/copilot/ask", response_model=CopilotAnswerOut, tags=["copilot"])
+@router.post("/api/v1/copilot/ask", response_model=CopilotAnswerOut, tags=["copilot"], dependencies=_viewer)
 def ask_copilot(
     payload: CopilotAskIn,
     service: IncidentService = Depends(get_service),
@@ -240,6 +287,9 @@ def ask_copilot(
 
 @router.websocket("/ws/alerts")
 async def websocket_alerts(websocket: WebSocket) -> None:
+    if not viewer_allowed(websocket):
+        await websocket.close(code=1008)
+        return
     service: IncidentService = websocket.app.state.incident_service
     await service.broadcaster.connect(websocket)
     try:
@@ -248,4 +298,6 @@ async def websocket_alerts(websocket: WebSocket) -> None:
             if text.strip().casefold() == "ping":
                 await websocket.send_text("pong")
     except WebSocketDisconnect:
+        pass
+    finally:
         service.broadcaster.disconnect(websocket)

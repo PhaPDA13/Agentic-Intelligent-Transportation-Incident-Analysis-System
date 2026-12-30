@@ -129,6 +129,8 @@ class AnomalyTrigger:
         self._congestion_since: float | None = None
         self._last_trigger_ts: dict[str, float] = {}
         self._pending: list[_PendingCapture] = []
+        self._ready: list[AnomalyEvent] = []
+        self._current_frame: np.ndarray | None = None
         self._seen_buffer_count = 0
 
     def reset(self) -> None:
@@ -137,6 +139,8 @@ class AnomalyTrigger:
         self._congestion_since = None
         self._last_trigger_ts.clear()
         self._pending.clear()
+        self._ready.clear()
+        self._current_frame = None
         self._seen_buffer_count = 0
 
     def _encode_jpeg(self, frame: np.ndarray) -> bytes:
@@ -183,6 +187,8 @@ class AnomalyTrigger:
         )
         if self.keyframe_dir is not None:
             event_dir = self.keyframe_dir / event_id
+            if self._current_frame is not None and (not self._buffer or self._buffer[-1].frame_index != frame_index):
+                self._buffer.append(_BufferedFrame(frame_index, timestamp_s, self._encode_jpeg(self._current_frame)))
             pre_frames = list(self._buffer)[-max(1, self.config.pre_event_keyframes) :]
             for idx, bf in enumerate(pre_frames):
                 label = "event" if idx == len(pre_frames) - 1 else f"pre{len(pre_frames) - 1 - idx:02d}"
@@ -201,7 +207,17 @@ class AnomalyTrigger:
             item.remaining -= 1
             if item.remaining > 0:
                 still_pending.append(item)
+            else:
+                self._ready.append(item.event)
         self._pending = still_pending
+
+    def take_completed(self, *, flush: bool = False) -> list[AnomalyEvent]:
+        """Deliver each capture once. At EOF keep the available frames of partial captures."""
+        ready, self._ready = self._ready, []
+        if flush:
+            ready.extend(item.event for item in self._pending)
+            self._pending.clear()
+        return ready
 
     def evaluate(
         self,
@@ -211,8 +227,10 @@ class AnomalyTrigger:
         tracks: Sequence[TrackedSnapshot],
         kinematics: Mapping[int, KinematicState],
         density_info: Mapping[str, Any] | None = None,
+        flow: Mapping[int, KinematicState] | None = None,
     ) -> list[AnomalyEvent]:
         """Buffer frame, append post-event keyframes, and evaluate all anomaly rules."""
+        self._current_frame = frame
         self._seen_buffer_count += 1
         current_bf: _BufferedFrame | None = None
         if self.config.keyframe_stride <= 1 or (self._seen_buffer_count - 1) % self.config.keyframe_stride == 0:
@@ -226,8 +244,11 @@ class AnomalyTrigger:
 
         emitted: list[AnomalyEvent] = []
         emitted.extend(self._check_stopped_vehicles(frame_index, timestamp_s, tracks, kinematics))
-        emitted.extend(self._check_congestion(frame_index, timestamp_s, kinematics, density_info))
+        emitted.extend(self._check_congestion(frame_index, timestamp_s, flow if flow is not None else kinematics, density_info))
         emitted.extend(self._check_potential_collisions(frame_index, timestamp_s, tracks, kinematics))
+        if self.keyframe_dir is None or self.config.post_event_keyframes <= 0:
+            self._ready.extend(emitted)
+        self._current_frame = None
         return emitted
 
     def _check_stopped_vehicles(

@@ -135,7 +135,7 @@ def test_incident_service_end_to_end_and_copilot() -> None:
             "timestamp_s": 12.0,
             "involved_track_ids": [1, 2],
             "metrics": {"iou": 0.35},
-            "keyframe_paths": ["kf1.jpg"],
+            "keyframe_paths": [],
         }
         congestion_event = {
             "event_id": "cam1_cong_02",
@@ -160,6 +160,9 @@ def test_incident_service_end_to_end_and_copilot() -> None:
         assert copilot["matching_incidents"][0]["event_id"] == "cam1_col_01"
         assert copilot["legal_references"]
         assert "potential_collision" in copilot["legal_references"][0]["section"]
+        assert "loại=" not in copilot["answer"]
+        assert ".md" not in copilot["answer"]
+        assert "[high]" not in copilot["answer"]
 
         # Level 1 false positive should be persisted but NOT broadcast as WebSocket alert
         low_service = _build_test_service(
@@ -192,7 +195,7 @@ def test_fastapi_endpoints_and_websocket() -> None:
 
     service = _build_test_service()
     app = create_app(settings=service.settings, service=service)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
 
     root = client.get("/")
     assert root.status_code == 200
@@ -206,7 +209,7 @@ def test_fastapi_endpoints_and_websocket() -> None:
     # Safe keyframe endpoint blocks traversal & non-image files
     assert client.get("/api/v1/keyframes", params={"path": "../../.env"}).status_code == 403
     assert client.get("/api/v1/keyframes", params={"path": "data/knowledge_base/traffic_laws_and_protocols.md"}).status_code == 403
-    assert client.get("/api/v1/keyframes", params={"path": "runs/nonexistent_frame.jpg"}).status_code == 404
+    assert client.get("/api/v1/keyframes", params={"path": "runs/nonexistent_frame.jpg"}).status_code == 403
 
     health = client.get("/health")
     assert health.status_code == 200
@@ -245,7 +248,7 @@ def test_fastapi_endpoints_and_websocket() -> None:
     assert copilot.status_code == 200
     assert copilot.json()["matched_count"] == 1
 
-    with client.websocket_connect("/ws/alerts") as ws:
+    with client.websocket_connect("ws://localhost/ws/alerts") as ws:
         status_resp = client.post(
             "/api/v1/traffic/status",
             json={
@@ -279,7 +282,11 @@ def test_fastapi_endpoints_and_websocket() -> None:
 
     assert client.get("/api/v1/cameras/cam_missing/snapshot").status_code == 404
     assert client.post("/api/v1/cameras/cam_api/frame", content=b"", headers={"Content-Type": "image/jpeg"}).status_code == 400
-    fake_jpeg = b"\xff\xd8\xff\xe0test\xff\xd9"
+    import io
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new("RGB", (10, 8)).save(buffer, format="JPEG")
+    fake_jpeg = buffer.getvalue()
     up = client.post("/api/v1/cameras/cam_api/frame", content=fake_jpeg, headers={"Content-Type": "image/jpeg"})
     assert up.status_code == 200
     assert up.json()["seq"] == 1
@@ -302,3 +309,24 @@ def test_fastapi_endpoints_and_websocket() -> None:
     chunk = asyncio.run(_read_one_chunk())
     assert chunk.startswith(b"--frame\r\n")
     assert fake_jpeg in chunk
+
+
+def test_upload_camera_frame_handles_client_disconnect() -> None:
+    pytest.importorskip("fastapi")
+
+    from app.api.routes import upload_camera_frame
+
+    from starlette.requests import Request
+    from app.api.main import create_app
+
+    async def disconnect():
+        return {"type": "http.disconnect"}
+
+    service = _build_test_service()
+    request = Request({
+        "type": "http", "method": "POST", "app": create_app(service=service),
+        "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 1234),
+    }, receive=disconnect)
+    resp = asyncio.run(upload_camera_frame("cam_drop", request, service=service))
+    assert resp.status_code == 499
+    assert service.get_camera_frame("cam_drop") is None

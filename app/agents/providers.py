@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import base64
 import json
-import mimetypes
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
 import httpx
+
+from app.core.evidence import MAX_EVIDENCE_BYTES, MAX_IMAGES, EvidenceError, EvidenceImage, read_image
+
+from .scene import validate_scene
 
 
 class ProviderError(RuntimeError):
@@ -41,23 +44,26 @@ class VLMProvider(Protocol):
     def analyze_scene(
         self,
         prompt: str,
-        image_paths: Sequence[str] = (),
+        image_paths: Sequence[str | EvidenceImage] = (),
         system_prompt: str | None = None,
     ) -> VLMResponse: ...
 
 
-def _encode_image(path: str | Path) -> tuple[str, str]:
-    file_path = Path(path)
-    mime_type, _ = mimetypes.guess_type(file_path.name)
-    if not mime_type or not mime_type.startswith("image/"):
-        mime_type = "image/jpeg"
-    data = base64.b64encode(file_path.read_bytes()).decode("ascii")
-    return mime_type, data
-
-
-def _existing_images(image_paths: Sequence[str], max_images: int = 6) -> list[Path]:
-    found = [Path(p) for p in image_paths if p and Path(p).is_file()]
-    return found[-max_images:]
+def _encoded_images(paths: Sequence[str | EvidenceImage]) -> list[tuple[str, str]]:
+    if len(paths) > MAX_IMAGES:
+        raise ProviderError("evidence", "Too many images.")
+    encoded = []
+    size = 0
+    for item in paths:
+        try:
+            image = item if isinstance(item, EvidenceImage) else read_image(Path(item))
+        except EvidenceError as exc:
+            raise ProviderError("evidence", str(exc)) from exc
+        size += len(image.data)
+        if size > MAX_EVIDENCE_BYTES:
+            raise ProviderError("evidence", "Images exceed total size limit.")
+        encoded.append((image.mime, base64.b64encode(image.data).decode("ascii")))
+    return encoded
 
 
 class GeminiVLMProvider:
@@ -85,18 +91,17 @@ class GeminiVLMProvider:
     def analyze_scene(
         self,
         prompt: str,
-        image_paths: Sequence[str] = (),
+        image_paths: Sequence[str | EvidenceImage] = (),
         system_prompt: str | None = None,
     ) -> VLMResponse:
         parts: list[dict[str, Any]] = []
-        for img_path in _existing_images(image_paths):
-            mime_type, b64 = _encode_image(img_path)
+        for mime_type, b64 in _encoded_images(image_paths):
             parts.append({"inline_data": {"mime_type": mime_type, "data": b64}})
         parts.append({"text": prompt})
 
         payload: dict[str, Any] = {
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.2},
+            "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
         }
         if system_prompt:
             payload["system_instruction"] = {"parts": [{"text": system_prompt}]}
@@ -105,7 +110,7 @@ class GeminiVLMProvider:
             if self._client is not None:
                 resp = self._client.post(
                     self._endpoint(),
-                    params={"key": self.api_key},
+                    headers={"x-goog-api-key": self.api_key},
                     json=payload,
                     timeout=self.timeout_s,
                 )
@@ -113,24 +118,25 @@ class GeminiVLMProvider:
                 with httpx.Client(timeout=self.timeout_s) as client:
                     resp = client.post(
                         self._endpoint(),
-                        params={"key": self.api_key},
+                        headers={"x-goog-api-key": self.api_key},
                         json=payload,
                     )
         except httpx.HTTPError as exc:
-            raise ProviderError(self.name, f"Request failed: {exc}") from exc
+            raise ProviderError(self.name, f"Request failed ({type(exc).__name__})") from exc
 
         if resp.status_code >= 400:
-            raise ProviderError(self.name, f"HTTP {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
+            raise ProviderError(self.name, f"HTTP {resp.status_code}", status_code=resp.status_code)
 
-        data = resp.json()
         try:
+            data = resp.json()
             text_parts = data["candidates"][0]["content"]["parts"]
-            text = "\n".join(str(p.get("text", "")) for p in text_parts if p.get("text")).strip()
-        except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderError(self.name, f"Unexpected response payload: {str(data)[:300]}") from exc
+            text = "\n".join(p["text"] for p in text_parts if isinstance(p, dict) and isinstance(p.get("text"), str)).strip()
+        except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+            raise ProviderError(self.name, "Unexpected response payload.") from exc
 
         if not text:
             raise ProviderError(self.name, "Empty text returned by Gemini.")
+        validate_scene(text, self.name)
         return VLMResponse(text=text, provider=self.name, model=self.model)
 
 
@@ -159,12 +165,11 @@ class QwenVLProvider:
     def analyze_scene(
         self,
         prompt: str,
-        image_paths: Sequence[str] = (),
+        image_paths: Sequence[str | EvidenceImage] = (),
         system_prompt: str | None = None,
     ) -> VLMResponse:
         content: list[dict[str, Any]] = []
-        for img_path in _existing_images(image_paths):
-            mime_type, b64 = _encode_image(img_path)
+        for mime_type, b64 in _encoded_images(image_paths):
             content.append({"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}})
         content.append({"type": "text", "text": prompt})
 
@@ -183,23 +188,24 @@ class QwenVLProvider:
                 with httpx.Client(timeout=self.timeout_s) as client:
                     resp = client.post(self._endpoint(), headers=headers, json=payload)
         except httpx.HTTPError as exc:
-            raise ProviderError(self.name, f"Request failed: {exc}") from exc
+            raise ProviderError(self.name, f"Request failed ({type(exc).__name__})") from exc
 
         if resp.status_code >= 400:
-            raise ProviderError(self.name, f"HTTP {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
+            raise ProviderError(self.name, f"HTTP {resp.status_code}", status_code=resp.status_code)
 
-        data = resp.json()
         try:
+            data = resp.json()
             raw_content = data["choices"][0]["message"]["content"]
             if isinstance(raw_content, list):
-                text = "\n".join(str(item.get("text", "")) for item in raw_content if isinstance(item, dict)).strip()
+                text = "\n".join(item["text"] for item in raw_content if isinstance(item, dict) and isinstance(item.get("text"), str)).strip()
             else:
-                text = str(raw_content).strip()
-        except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderError(self.name, f"Unexpected response payload: {str(data)[:300]}") from exc
+                text = raw_content.strip() if isinstance(raw_content, str) else ""
+        except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+            raise ProviderError(self.name, "Unexpected response payload.") from exc
 
         if not text:
             raise ProviderError(self.name, "Empty text returned by Qwen.")
+        validate_scene(text, self.name)
         return VLMResponse(text=text, provider=self.name, model=self.model)
 
 
@@ -216,7 +222,7 @@ class FallbackVLMProvider:
     def analyze_scene(
         self,
         prompt: str,
-        image_paths: Sequence[str] = (),
+        image_paths: Sequence[str | EvidenceImage] = (),
         system_prompt: str | None = None,
     ) -> VLMResponse:
         if self.primary is None:
@@ -252,7 +258,7 @@ class MockVLMProvider:
     def analyze_scene(
         self,
         prompt: str,
-        image_paths: Sequence[str] = (),
+        image_paths: Sequence[str | EvidenceImage] = (),
         system_prompt: str | None = None,
     ) -> VLMResponse:
         if self.response_override is not None:

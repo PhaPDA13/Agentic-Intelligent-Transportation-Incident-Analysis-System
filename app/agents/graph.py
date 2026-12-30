@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
+from app.core.config import get_settings
 from app.db.qdrant_store import LawRetriever, QdrantLawStore
 
 from .nodes import (
@@ -84,14 +85,15 @@ def run_event_workflow(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    settings = get_settings()
     parser = argparse.ArgumentParser(description="Analyze CV Engine events.json with LangGraph + Qdrant RAG.")
     parser.add_argument("--events", type=Path, required=True, help="Path to events.json emitted by CVPipeline.")
-    parser.add_argument("--kb-dir", type=Path, default=Path(os.getenv("KNOWLEDGE_BASE_DIR", "data/knowledge_base")))
-    parser.add_argument("--qdrant-url", type=str, default=os.getenv("QDRANT_URL") or None)
-    parser.add_argument("--qdrant-path", type=str, default=os.getenv("QDRANT_LOCAL_PATH", "data/qdrant_db"))
-    parser.add_argument("--collection", type=str, default=os.getenv("QDRANT_COLLECTION", "traffic_laws"))
+    parser.add_argument("--kb-dir", type=Path, default=Path(settings.knowledge_base_dir))
+    parser.add_argument("--qdrant-url", type=str, default=settings.qdrant_url)
+    parser.add_argument("--qdrant-path", type=str, default=settings.qdrant_local_path)
+    parser.add_argument("--collection", type=str, default=settings.qdrant_collection)
     parser.add_argument("--provider", type=str, default=None, choices=("auto", "gemini", "qwen", "mock"))
-    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--top-k", type=int, default=settings.rag_top_k)
     parser.add_argument("--out", type=Path, default=Path("runs/agents/results.json"))
     return parser
 
@@ -108,11 +110,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         api_key=os.getenv("QDRANT_API_KEY") or None,
         local_path=None if args.qdrant_url else args.qdrant_path,
     )
-    indexed = store.index_directory(args.kb_dir)
-    provider = build_vlm_provider_from_env(args.provider)
-    compiled = build_incident_graph(vlm_provider=provider, retriever=store, top_k=args.top_k)
+    try:
+        indexed = store.index_directory(args.kb_dir)
+        provider = build_vlm_provider_from_env(args.provider)
+        compiled = build_incident_graph(vlm_provider=provider, retriever=store, top_k=args.top_k)
 
-    results = [dict(compiled.invoke(event_to_initial_state(ev))) for ev in events]
+        results = [dict(compiled.invoke(event_to_initial_state(ev))) for ev in events]
+    finally:
+        store.close()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(
@@ -120,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             {
                 "events_analyzed": len(results),
                 "knowledge_chunks_indexed": indexed,
-                "qdrant_location": store.location,
+                "qdrant_mode": "server" if args.qdrant_url else "local",
                 "provider_mode": args.provider or os.getenv("VLM_PROVIDER", "auto"),
                 "output": str(args.out.as_posix()),
             },
